@@ -1,5 +1,5 @@
 polars
 maturin
-ruff
+ruff<0.16
 pytest
 mypy
