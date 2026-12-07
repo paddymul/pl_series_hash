@@ -46,7 +46,7 @@ macro_rules! hash_func {
     };
 }
 
-// non macro implementation for reference, without the batching
+// non macro implementation for reference
 // it's of course easier to reason about this in a non macro context
 
 // check macro expansion with
@@ -54,15 +54,21 @@ macro_rules! hash_func {
 // fn hash_i64_chunked(cb: &Int64Chunked) -> u64 {
 //     let mut hasher = XxHash64::with_seed(SEED);
 //     hasher.write(&hardcode_bytes(1));
+//     let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 16);
 //     let mut count: u64 = 0;
 //     for val in cb.iter() {
 //         count += 1;
 //         match val {
-//             Some(val) => { hasher.write(&val.to_le_bytes()) }
-//             _ => { hasher.write(NAN_SEPERATOR); }
+//             Some(val) => buf.extend_from_slice(&val.to_le_bytes()),
+//             _ => buf.extend_from_slice(NAN_SEPERATOR),
 //         }
-//         hasher.write(&count.to_le_bytes());
+//         buf.extend_from_slice(&count.to_le_bytes());
+//         if buf.len() >= BATCH_SIZE {
+//             hasher.write(&buf);
+//             buf.clear();
+//         }
 //     }
+//     hasher.write(&buf);
 //     hasher.finish()
 // }
 
