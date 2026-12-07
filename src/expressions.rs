@@ -15,22 +15,32 @@ fn hardcode_bytes(i: u8) -> [u8; 1] {
 const STRING_SEPERATOR: &[u8; 2] = &128u16.to_le_bytes();
 const NAN_SEPERATOR: &[u8; 2] = &129u16.to_le_bytes();
 
+// Bytes are collected in a local buffer and written to the hasher in batches.
+// Many tiny writes are several times slower than a few large ones. XxHash64 is
+// a streaming hash, so the result is the same as writing every piece
+// separately.
+const BATCH_SIZE: usize = 16 * 1024;
+
 macro_rules! hash_func {
     ($a:ident, $b:ty, $type_num:expr) => {
         fn $a(cb: $b) -> u64 {
             let mut hasher = XxHash64::with_seed(SEED);
             hasher.write(&hardcode_bytes($type_num));
+            let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 16);
             let mut count: u64 = 0;
             for val in cb.iter() {
                 count += 1;
                 match val {
-                    Some(val) => hasher.write(&val.to_le_bytes()),
-                    _ => {
-                        hasher.write(NAN_SEPERATOR);
-                    },
+                    Some(val) => buf.extend_from_slice(&val.to_le_bytes()),
+                    _ => buf.extend_from_slice(NAN_SEPERATOR),
                 }
-            hasher.write(&count.to_le_bytes());
+                buf.extend_from_slice(&count.to_le_bytes());
+                if buf.len() >= BATCH_SIZE {
+                    hasher.write(&buf);
+                    buf.clear();
+                }
             }
+            hasher.write(&buf);
             hasher.finish()
         }
     };
@@ -44,15 +54,21 @@ macro_rules! hash_func {
 // fn hash_i64_chunked(cb: &Int64Chunked) -> u64 {
 //     let mut hasher = XxHash64::with_seed(SEED);
 //     hasher.write(&hardcode_bytes(1));
+//     let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 16);
 //     let mut count: u64 = 0;
 //     for val in cb.iter() {
 //         count += 1;
 //         match val {
-//             Some(val) => { hasher.write(&val.to_le_bytes()) }
-//             _ => { hasher.write(NAN_SEPERATOR); }
+//             Some(val) => buf.extend_from_slice(&val.to_le_bytes()),
+//             _ => buf.extend_from_slice(NAN_SEPERATOR),
 //         }
-//         hasher.write(&count.to_le_bytes());
+//         buf.extend_from_slice(&count.to_le_bytes());
+//         if buf.len() >= BATCH_SIZE {
+//             hasher.write(&buf);
+//             buf.clear();
+//         }
 //     }
+//     hasher.write(&buf);
 //     hasher.finish()
 // }
 
@@ -76,17 +92,21 @@ hash_func!(hash_date_chunked, &DateChunked, 16);
 fn hash_string_chunked(cb: &StringChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(11));
+    let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
     let mut count: u64 = 0;
     for val in cb.iter() {
         count += 1;
         match val {
-            Some(val) => {
-                hasher.write(val.as_bytes());
-            },
-            _ => hasher.write(NAN_SEPERATOR)
+            Some(val) => buf.extend_from_slice(val.as_bytes()),
+            _ => buf.extend_from_slice(NAN_SEPERATOR),
         }
-        hasher.write(STRING_SEPERATOR);
+        buf.extend_from_slice(STRING_SEPERATOR);
+        if buf.len() >= BATCH_SIZE {
+            hasher.write(&buf);
+            buf.clear();
+        }
     }
+    hasher.write(&buf);
     hasher.write(&count.to_le_bytes());
     //find_invalid_utf8();
     hasher.finish()
