@@ -59,6 +59,20 @@ def test_hash_u64_two_chunks():
 
     assert len(df_1["u64"].get_chunks()) == 2
 
+    # the same elements in a single chunk must give the same hash
+    s_one_chunk = pl.Series([5, 3, 20], dtype=pl.UInt64)
+
+    assert len(s_one_chunk.get_chunks()) == 1
+
+    df_2 = pl.DataFrame({"u64": s_one_chunk})
+
+    assert len(df_2["u64"].get_chunks()) == 1
+
+    result_2 = df_2.select(hash_col=hash_xx("u64"))
+
+    assert result_2.equals(expected_df1)
+    assert result_2.equals(result_1)
+
 
 def test_hash_i32():
     assert 8094616336673590623 == hash_sequence([-5, 3, 20], dtype=pl.Int32)
@@ -228,6 +242,7 @@ def test_hash_str_longer_than_batch():
 def test_hash_large_same_across_chunks():
     whole = pl.Series(list(range(3000)), dtype=pl.Int64)
     chunked = pl.concat([whole[:1000], whole[1000:1024], whole[1024:]], rechunk=False)
+    assert whole.n_chunks() == 1
     assert chunked.n_chunks() == 3
 
     def hash_series(s):
