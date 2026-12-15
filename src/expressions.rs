@@ -36,8 +36,7 @@ const BATCH_SIZE: usize = 16 * 1024;
 //
 // Nulls are written as 0 so the (undefined) bytes underneath a null can't
 // change the hash. The mask is bit packed across chunk boundaries, so the hash
-// doesn't depend on how the series is chunked. tests/test_pl_series_hash.py
-// has an independent python implementation of this stream, reference_hash.
+// doesn't depend on how the series is chunked.
 
 // Packs bits, least significant bit first, and hashes them in batches.
 struct BitPacker {
