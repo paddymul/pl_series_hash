@@ -242,6 +242,47 @@ def test_hash_large_same_across_chunks():
     assert hash_series(whole) == hash_series(chunked)
 
 
+# Bools and the null mask are bit packed, and the packed bits are also hashed in
+# 16 KB batches. That is 131072 elements, so these are longer than that.
+
+
+def test_hash_bool_longer_than_bit_batch():
+    vals = [None if i % 7 == 0 else i % 3 == 0 for i in range(300_000)]
+    assert 14125526980941939552 == hash_sequence(vals, dtype=pl.Boolean)
+
+
+def test_hash_i64_nulls_longer_than_bit_batch():
+    vals = [None if i % 7 == 0 else i for i in range(300_000)]
+    assert 12344877821475540212 == hash_sequence(vals, dtype=pl.Int64)
+
+
+def test_hash_i64_nulls_longer_than_bit_batch_sliced():
+    # a slice that doesn't start on a byte of the null mask
+    vals = [None if i % 7 == 0 else i for i in range(300_000)]
+    sliced = pl.Series(vals, dtype=pl.Int64).slice(3)
+    assert len(sliced) == 299_997
+    assert 4142270499117519724 == hash_series(sliced)
+    assert 4142270499117519724 == hash_sequence(vals[3:], dtype=pl.Int64)
+
+
+def test_hash_longer_than_bit_batch_same_across_chunks():
+    # chunks with and without nulls, the second one starts on a byte of the
+    # null mask and the third one doesn't
+    parts = [
+        pl.Series(list(range(8)), dtype=pl.Int64),
+        pl.Series([None if i % 7 == 0 else i for i in range(200_001)], dtype=pl.Int64),
+        pl.Series([None if i % 5 == 0 else i for i in range(200_000)], dtype=pl.Int64),
+        pl.Series(list(range(150_000)), dtype=pl.Int64),
+    ]
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == 4
+    assert whole.n_chunks() == 1
+
+    assert 7839496689673482316 == hash_series(chunked)
+    assert 7839496689673482316 == hash_series(whole)
+
+
 # Series that must hash differently. Every hash is pinned, and the inequality is
 # checked by comparing the pinned constants.
 
@@ -409,12 +450,23 @@ def test_hash_temporal_null_positions(dtype, no_nulls, null_at_0, null_at_2):
     assert len({no_nulls, null_at_0, null_at_2}) == 3
 
 
+# Date is stored as an Int32, Datetime and Time as an Int64. The temporal
+# series above are all [1, 2, 3] underneath
+INT32_1_2_3_HASH = 7604972269405807164
+INT64_1_2_3_HASH = 12928950246932286874
+
+
 def test_hash_temporal_dtypes_differ():
+    # verify that the same values as the integer type underneath result in a different hash
+    assert INT32_1_2_3_HASH == hash_sequence([1, 2, 3], pl.Int32)
+    assert INT64_1_2_3_HASH == hash_sequence([1, 2, 3], pl.Int64)
+
     all_hashes = [
         DATE_NO_NULLS,
         DATETIME_US_NO_NULLS,
         TIME_NO_NULLS,
-        INT64_5_8_20_HASH,
+        INT32_1_2_3_HASH,
+        INT64_1_2_3_HASH,
     ]
     assert len(set(all_hashes)) == len(all_hashes)
 
