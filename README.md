@@ -18,7 +18,7 @@ shape: (1, 1)
 │ ---                 │
 │ u64                 │
 ╞═════════════════════╡
-│ 6142793559755377588 │
+│ 3916866820294260261 │
 └─────────────────────┘
 ```
 
@@ -41,6 +41,10 @@ pip install pl_series_hash
 The same values in a different dtype will result in different different hash values.
 The name of a column or struct part doesn't effect the hash values
 The presence and position of nulls do affect the hash value
+
+## Hash stability
+
+Hash values are stable across chunking and platforms: a series hashes the same however it is chunked. They are not stable across byte stream changes. Numeric, temporal and boolean columns are hashed as all of the values followed by the null mask (the old stream interleaved each value with its position), so hashes for those dtypes differ from the ones produced by 0.2.x. String and categorical hashes are unchanged. Anything cached under an old hash will miss once and then be recomputed.
 
 ## Supported column types
 
