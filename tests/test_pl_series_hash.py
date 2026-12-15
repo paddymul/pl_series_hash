@@ -10,6 +10,13 @@ def hash_series(ser: pl.Series) -> int:
     return pl.DataFrame({"raw": ser}).select(hash_col=hash_xx("raw"))["hash_col"][0]
 
 
+# polars 1.17, the oldest version this supports, has no Int128
+requires_int128 = pytest.mark.skipif(
+    not hasattr(pl, "Int128"), reason="this polars has no Int128"
+)
+INT128 = pytest.param(getattr(pl, "Int128", None), id="Int128", marks=requires_int128)
+
+
 U64_5_3_20_HASH = 3916866820294260261
 
 
@@ -196,6 +203,7 @@ def test_hash_small_int_nulls():
     assert 9677744788979938805 == hash_sequence([-5, 3, None, 20], dtype=pl.Int16)
 
 
+@requires_int128
 def test_hash_i128():
     result = hash_sequence([-5, 3, 20], dtype=pl.Int128)
     assert 8343674235058727872 == result
@@ -203,11 +211,13 @@ def test_hash_i128():
     assert hash_sequence([-5, 3, 20], dtype=pl.Int64) != result
 
 
+@requires_int128
 def test_hash_i128_beyond_64_bits():
     # all 16 bytes of a value are hashed, not just the low 8
     assert 5954148370628933785 == hash_sequence([2**100, -(2**100), 1], dtype=pl.Int128)
 
 
+@requires_int128
 def test_hash_i128_nulls():
     assert 10042786628918108452 == hash_sequence([5, 3, None, 20], dtype=pl.Int128)
 
@@ -232,6 +242,7 @@ def test_hash_decimal():
     assert DECIMAL_10_2_HASH != DECIMAL_10_2_NULL_AT_1
 
 
+@requires_int128
 def test_hash_decimal_scale_and_precision_differ():
     # the stored integers are 150, 225 and -300 in every one of these
     scale_3 = decimal_series(["0.150", "0.225", "-0.300"], 10, 3)
@@ -361,7 +372,6 @@ def test_hash_same_values_different_int_dtypes():
     assert UINT16_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt16)
     assert UINT32_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt32)
     assert UINT64_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt64)
-    assert INT128_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int128)
 
     all_hashes = [
         INT8_5_8_20_HASH,
@@ -372,9 +382,24 @@ def test_hash_same_values_different_int_dtypes():
         UINT16_5_8_20_HASH,
         UINT32_5_8_20_HASH,
         UINT64_5_8_20_HASH,
-        INT128_5_8_20_HASH,
     ]
     assert len(set(all_hashes)) == len(all_hashes)
+
+
+@requires_int128
+def test_hash_same_values_as_int128_differ_from_the_other_int_dtypes():
+    assert INT128_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int128)
+    other_hashes = [
+        INT8_5_8_20_HASH,
+        INT16_5_8_20_HASH,
+        INT32_5_8_20_HASH,
+        INT64_5_8_20_HASH,
+        UINT8_5_8_20_HASH,
+        UINT16_5_8_20_HASH,
+        UINT32_5_8_20_HASH,
+        UINT64_5_8_20_HASH,
+    ]
+    assert INT128_5_8_20_HASH not in other_hashes
 
 
 # [5, 3, 20, 7] as Int64 with a null (or a zero) in different places
@@ -716,7 +741,7 @@ def test_hash_chunks_with_and_without_nulls_i64():
         pl.Float64,
         pl.Date,
         pl.Datetime("us"),
-        pl.Int128,
+        INT128,
         pl.Decimal(20, 2),
     ],
     ids=str,
@@ -794,7 +819,7 @@ def test_hash_long_chunks_with_and_without_nulls_bool():
         pl.Boolean,
         pl.Date,
         pl.Datetime("us"),
-        pl.Int128,
+        INT128,
         pl.Decimal(20, 2),
     ],
     ids=str,
@@ -822,7 +847,7 @@ def test_hash_chunk_boundary_moves_nothing():
         assert hash_series(two_chunks) == expected
 
 
-@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean, pl.Int128])
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean, INT128])
 @pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9, 64, 67])
 @pytest.mark.parametrize("length", [1, 7, 8, 9, 60, 63, 64, 65, 129, 200])
 def test_hash_sliced_series_same_as_fresh(dtype, offset, length):
