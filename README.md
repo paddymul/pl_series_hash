@@ -102,7 +102,7 @@ Then I write out every value, little endian.  Nulls are written as 0, so whateve
 
 Last I write out the nulls.  If there are no nulls this is a single `0` byte.  Otherwise it is a `1` byte followed by the null mask, one bit per element, set when the element is not null, also bit packed.  This is how a null is told apart from a real 0.
 
-Date, Datetime, Duration and Time are hashed as the integers polars stores them as.  Duration also writes its time unit as one byte straight after the type identifier (`0` nanoseconds, `1` microseconds, `2` milliseconds), because the same integers are a different length of time in each unit.
+Date, Datetime, Duration and Time are hashed as the integers polars stores them as.  Datetime and Duration also write their time unit as one byte straight after the type identifier (`0` nanoseconds, `1` microseconds, `2` milliseconds), because the same integers are a different length of time in each unit.  Datetime then writes its time zone: `0` for none, otherwise `1`, the length of the zone name (u64) and the name, because the same integers are a different instant in each zone.
 
 ### String, categorical and enum columns
 
@@ -113,7 +113,7 @@ Strings write the number of elements (u64) once at the end.  Categoricals and en
 
 ### Structs and arrays
 
-Structs and arrays are hashed recursively.  Each field of a struct, or each row of an array, is hashed as its own series.  Each of those hashes is written out followed by its position (u64).
+Structs and arrays are hashed recursively.  Each field of a struct, or each row of an array, is hashed as its own series with its own dtype, so an array of Datetime keeps its unit and time zone.  Each of those hashes is written out followed by its position (u64).
 
 All of this is then hashed.
 
