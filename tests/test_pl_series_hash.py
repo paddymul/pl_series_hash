@@ -420,6 +420,9 @@ DATETIME_US_NULL_AT_2 = 10056424463021346698
 TIME_NO_NULLS = 2139591845867409268
 TIME_NULL_AT_0 = 2093649171158904491
 TIME_NULL_AT_2 = 4938101715206412595
+DURATION_US_NO_NULLS = 8257866183780031728
+DURATION_US_NULL_AT_0 = 18252286857061231989
+DURATION_US_NULL_AT_2 = 12319758765367512602
 
 
 def temporal_series(dtype, null_at=None) -> pl.Series:
@@ -440,8 +443,14 @@ def temporal_series(dtype, null_at=None) -> pl.Series:
             DATETIME_US_NULL_AT_2,
         ),
         (pl.Time, TIME_NO_NULLS, TIME_NULL_AT_0, TIME_NULL_AT_2),
+        (
+            pl.Duration("us"),
+            DURATION_US_NO_NULLS,
+            DURATION_US_NULL_AT_0,
+            DURATION_US_NULL_AT_2,
+        ),
     ],
-    ids=["date", "datetime", "time"],
+    ids=["date", "datetime", "time", "duration"],
 )
 def test_hash_temporal_null_positions(dtype, no_nulls, null_at_0, null_at_2):
     assert no_nulls == hash_series(temporal_series(dtype))
@@ -465,9 +474,24 @@ def test_hash_temporal_dtypes_differ():
         DATE_NO_NULLS,
         DATETIME_US_NO_NULLS,
         TIME_NO_NULLS,
+        DURATION_US_NO_NULLS,
         INT32_1_2_3_HASH,
         INT64_1_2_3_HASH,
     ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+# [1, 2, 3] is a different length of time in each unit, so the hashes must differ
+DURATION_NS_NO_NULLS = 8611387374818773757
+DURATION_MS_NO_NULLS = 14812215939370505693
+
+
+def test_hash_duration_time_units_differ():
+    assert DURATION_NS_NO_NULLS == hash_series(temporal_series(pl.Duration("ns")))
+    assert DURATION_US_NO_NULLS == hash_series(temporal_series(pl.Duration("us")))
+    assert DURATION_MS_NO_NULLS == hash_series(temporal_series(pl.Duration("ms")))
+
+    all_hashes = [DURATION_NS_NO_NULLS, DURATION_US_NO_NULLS, DURATION_MS_NO_NULLS]
     assert len(set(all_hashes)) == len(all_hashes)
 
 
