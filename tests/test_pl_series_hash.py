@@ -411,6 +411,23 @@ def test_hash_f64_nan_and_zero_are_not_null():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
+F32_NO_NULLS = 10385041900640624862
+F32_NULL_AT_0 = 9956668205357912221
+F32_NULL_AT_1 = 15404017661006648221
+F32_NULL_AT_2 = 13511205005489132455
+
+
+def test_hash_f32_null_positions():
+    assert F32_NO_NULLS == hash_sequence([1.5, 2.5, 3.5], pl.Float32)
+    assert F32_NULL_AT_0 == hash_sequence([None, 2.5, 3.5], pl.Float32)
+    assert F32_NULL_AT_1 == hash_sequence([1.5, None, 3.5], pl.Float32)
+    assert F32_NULL_AT_2 == hash_sequence([1.5, 2.5, None], pl.Float32)
+
+    # the same values as a Float64 must not collide with any of them
+    all_hashes = [F32_NO_NULLS, F32_NULL_AT_0, F32_NULL_AT_1, F32_NULL_AT_2, F64_NO_NULLS]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
 DATE_NO_NULLS = 15187503529150560401
 DATE_NULL_AT_0 = 11845410806224297341
 DATE_NULL_AT_2 = 3174486466496192427
@@ -493,6 +510,21 @@ def test_hash_duration_time_units_differ():
 
     all_hashes = [DURATION_NS_NO_NULLS, DURATION_US_NO_NULLS, DURATION_MS_NO_NULLS]
     assert len(set(all_hashes)) == len(all_hashes)
+
+
+# Arrays hash each row as its own series, then hash those hashes
+ARRAY_INT64 = 6109725158432300564
+ARRAY_INT32 = 11620248786884537366
+
+
+def array_series(dtype) -> pl.Series:
+    return pl.Series([[1, 2], [3, 4]], dtype=pl.Array(pl.Int64, 2)).cast(pl.Array(dtype, 2))
+
+
+def test_hash_array_int_dtypes():
+    assert ARRAY_INT64 == hash_series(array_series(pl.Int64))
+    assert ARRAY_INT32 == hash_series(array_series(pl.Int32))
+    assert ARRAY_INT64 != ARRAY_INT32
 
 
 # The null mask is bit packed, so check lengths around the byte boundaries. The
