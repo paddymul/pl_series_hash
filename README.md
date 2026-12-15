@@ -48,6 +48,10 @@ Hash values are stable across chunking and platforms: a series hashes the same h
 
 0.3.0 changed the byte stream. Numeric, temporal and boolean columns are now hashed as all of the values followed by the null mask (the old stream interleaved each value with its position), so hashes for those dtypes differ from the ones produced by 0.2.x. Struct and Array hashes are built from the hashes of what they contain, so they also differ when they hold numeric, temporal or boolean data. String, categorical and enum hashes are unchanged. Anything cached under an old hash will miss once and then be recomputed.
 
+0.4.0 changes the byte stream for String, Categorical and Enum columns. They are now hashed as a 16 byte record for every element followed by the null mask (the old stream was the bytes of each string followed by a separator), so hashes for those dtypes differ from the ones produced by 0.3.x. Struct and Array hashes also differ when they hold strings, categoricals or enums.
+
+A String column hashes the same however polars has laid its strings out in memory: read from a parquet file, sliced, filtered or built in python.
+
 ## Supported column types
 
 The following polars Rust datatypes are supported
@@ -108,10 +112,19 @@ Int128 values are 16 bytes each.  Decimal is hashed as the Int128 integers polar
 
 ### String, categorical and enum columns
 
-For each element I add the bytes of the string, then a `STRING_SEPERATOR` of `128u16` which isn't a valid UTF8 symbol and shouldn't ever appear.
-For Nulls I write out `NAN_SEPERATOR` - `129u16` also an invalid unicode character, in place of the string.
+Next I write out the length of the series (u64).
 
-Strings write the number of elements (u64) once at the end.  Categoricals and enums write the array position (u64) after each element that isn't null.
+Then I write out a 16 byte record for every element.
+
+* A string of 12 bytes or fewer is written as its length in bytes (u32), then the string, zero padded to 12 bytes.
+* A longer string is written as its length in bytes (u32), its first 4 bytes, then the [XXH3](https://xxhash.com/) 64 bit hash of the whole string (u64).
+* A null is written as 16 zero bytes.
+
+Last I write out the nulls, the same way as for numeric columns.  This is how a null is told apart from an empty string.
+
+The record is the 16 byte view polars already keeps for every string, with the place a long string is stored swapped for a hash of the string.  A run of short strings with no nulls is hashed straight out of the memory polars keeps them in.  When many elements share one copy of a long string, which is how polars reads a parquet dictionary page, the string is hashed once.
+
+Categoricals and enums write the record of the string each element stands for, so the hash doesn't depend on the order of the categories.  They have their own type identifier, so a categorical doesn't hash the same as a String column with the same values.
 
 ### Structs and arrays
 

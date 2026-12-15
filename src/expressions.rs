@@ -2,21 +2,23 @@
 use std::hash::Hasher;
 
 use polars::prelude::*;
-use polars_arrow::array::PrimitiveArray;
+use polars_arrow::array::{Array, PrimitiveArray, Utf8ViewArray, View};
+use polars_arrow::bitmap::utils::BitmapIter;
 use polars_arrow::bitmap::Bitmap;
+use polars_arrow::buffer::Buffer;
 use polars_arrow::types::NativeType;
 use pyo3_polars::derive::polars_expr;
-use twox_hash::XxHash64;
+use twox_hash::{XxHash3_64, XxHash64};
+
+// String records are hashed straight out of the memory polars keeps them in,
+// which is only the byte stream described below on a little endian machine.
+#[cfg(target_endian = "big")]
+compile_error!("pl-series-hash only supports little endian targets");
 
 const SEED: u64 = 1234;
 fn hardcode_bytes(i: u8) -> [u8; 1] {
     i.to_le_bytes()
 }
-
-//according to my tests these are both unrepresentable utf8
-// characters, which means they can't come up in a string which should prohibit hash collisions.
-const STRING_SEPERATOR: &[u8; 2] = &128u16.to_le_bytes();
-const NAN_SEPERATOR: &[u8; 2] = &129u16.to_le_bytes();
 
 // Bytes are collected in a local buffer and written to the hasher in batches.
 // Many tiny writes are several times slower than a few large ones. XxHash64 is
@@ -296,26 +298,210 @@ fn hash_decimal_chunked(cb: &DecimalChunked) -> u64 {
     hash_primitive(17, &extra, cb.len(), cb.null_count(), &chunks)
 }
 
+// String, categorical and enum columns hash as one 16 byte record for every
+// element, followed by the null mask:
+//
+//   type id (1 byte)
+//   length (u64, little endian)
+//   a 16 byte record for every element
+//   0x00 if there are no nulls, otherwise 0x01 followed by the validity mask,
+//   one bit per element, set when the element is not null, bit packed
+//
+// The record depends on the length of the string in bytes:
+//
+//   null            16 zero bytes
+//   12 or shorter   length (u32, little endian), then the string, zero padded
+//                   to 12 bytes
+//   longer          length (u32, little endian), the first 4 bytes of the
+//                   string, then the XXH3 64 hash of the whole string (u64,
+//                   little endian)
+//
+// This is the view polars already keeps for every string, with the position of
+// a long string in its data buffer replaced by a hash of the string. A run of
+// short strings with no nulls is hashed straight out of the views buffer.
+// Categoricals and enums write the record of the string each element stands
+// for, so they only differ from the same strings in a String column by the
+// type id.
+const RECORDS_PER_BATCH: usize = BATCH_SIZE / std::mem::size_of::<View>();
+
+// Parquet dictionary pages are read as a small data buffer that many views
+// point into, so the same long string can turn up millions of times. The memo
+// remembers the hash of a string by where it is stored. It is direct mapped: a
+// position that lands on a slot in use replaces what was there.
+const MEMO_SLOTS_LOG2: u32 = 14;
+
+// length is 0 in an unused slot, which no long string has
+#[derive(Clone, Copy, Default)]
+struct MemoSlot {
+    buffer_idx: u32,
+    offset: u32,
+    length: u32,
+    hash: u64,
+}
+
+// Turns the views of one array into records.
+struct RecordWriter<'a> {
+    buffers: &'a [Buffer<u8>],
+    // how many bytes the data buffers hold
+    buffer_len: usize,
+    // how many bytes of long strings have been hashed so far
+    hashed_len: usize,
+    // empty until the memo is switched on
+    memo: Vec<MemoSlot>,
+}
+
+impl<'a> RecordWriter<'a> {
+    fn new(arr: &'a Utf8ViewArray) -> Self {
+        RecordWriter {
+            buffers: arr.data_buffers(),
+            buffer_len: arr.total_buffer_len(),
+            hashed_len: 0,
+            memo: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn long_string_hash(&self, view: &View) -> u64 {
+        let start = view.offset as usize;
+        let bytes = &self.buffers[view.buffer_idx as usize][start..start + view.length as usize];
+        XxHash3_64::oneshot(bytes)
+    }
+
+    #[inline]
+    fn record(&self, view: &View) -> View {
+        if view.length <= View::MAX_INLINE_SIZE {
+            return *view;
+        }
+        long_string_record(view, self.long_string_hash(view))
+    }
+
+    #[inline]
+    fn memoized_record(&mut self, view: &View) -> View {
+        if view.length <= View::MAX_INLINE_SIZE {
+            return *view;
+        }
+        let position = ((view.buffer_idx as u64) << 32) | view.offset as u64;
+        let slot_idx = position.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MEMO_SLOTS_LOG2);
+        let slot = self.memo[slot_idx as usize];
+        if slot.length == view.length
+            && slot.offset == view.offset
+            && slot.buffer_idx == view.buffer_idx
+        {
+            return long_string_record(view, slot.hash);
+        }
+        let hash = self.long_string_hash(view);
+        self.memo[slot_idx as usize] = MemoSlot {
+            buffer_idx: view.buffer_idx,
+            offset: view.offset,
+            length: view.length,
+            hash,
+        };
+        long_string_record(view, hash)
+    }
+
+    // Writes the records of a batch of views to out. is_valid is left out for
+    // an array with no nulls.
+    fn write_batch(&mut self, batch: &[View], is_valid: Option<&mut BitmapIter>, out: &mut [View]) {
+        if !self.memo.is_empty() {
+            fill_records(batch, is_valid, out, |view| self.memoized_record(view));
+            return;
+        }
+        fill_records(batch, is_valid, out, |view| self.record(view));
+
+        // Once more bytes have been hashed than the buffers hold, some of them
+        // must have been hashed twice, so views share strings and the memo is
+        // switched on for the rest of the array.
+        self.hashed_len += long_string_len(batch);
+        if self.hashed_len > self.buffer_len {
+            self.memo = vec![MemoSlot::default(); 1 << MEMO_SLOTS_LOG2];
+        }
+    }
+}
+
+#[inline]
+fn long_string_record(view: &View, hash: u64) -> View {
+    View {
+        length: view.length,
+        prefix: view.prefix,
+        buffer_idx: hash as u32,
+        offset: (hash >> 32) as u32,
+    }
+}
+
+// how many bytes the strings too long to be kept in their view add up to
+fn long_string_len(views: &[View]) -> usize {
+    views
+        .iter()
+        .map(|view| {
+            if view.length > View::MAX_INLINE_SIZE {
+                view.length as usize
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
+#[inline]
+fn fill_records<F: FnMut(&View) -> View>(
+    batch: &[View],
+    is_valid: Option<&mut BitmapIter>,
+    out: &mut [View],
+    mut record_of: F,
+) {
+    match is_valid {
+        None => {
+            for (dst, view) in out.iter_mut().zip(batch) {
+                *dst = record_of(view);
+            }
+        },
+        Some(is_valid) => {
+            // the view underneath a null is never looked at
+            for ((dst, view), valid) in out.iter_mut().zip(batch).zip(is_valid) {
+                *dst = if valid {
+                    record_of(view)
+                } else {
+                    View::default()
+                };
+            }
+        },
+    }
+}
+
+// the validity of an array, if it has any nulls
+fn nulls_of(validity: Option<&Bitmap>) -> Option<&Bitmap> {
+    validity.filter(|validity| validity.unset_bits() > 0)
+}
+
+fn write_string_records(hasher: &mut XxHash64, arr: &Utf8ViewArray, records: &mut [View]) {
+    let mut writer = RecordWriter::new(arr);
+    let mut is_valid = nulls_of(arr.validity()).map(|validity| validity.iter());
+    for batch in arr.views().as_slice().chunks(RECORDS_PER_BATCH) {
+        // short strings with no nulls are their own records
+        if is_valid.is_none() && long_string_len(batch) == 0 {
+            hasher.write(bytemuck::cast_slice(batch));
+            continue;
+        }
+        let out = &mut records[..batch.len()];
+        writer.write_batch(batch, is_valid.as_mut(), out);
+        hasher.write(bytemuck::cast_slice(out));
+    }
+}
+
 fn hash_string_chunked(cb: &StringChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(11));
-    let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
-    let mut count: u64 = 0;
-    for val in cb.iter() {
-        count += 1;
-        match val {
-            Some(val) => buf.extend_from_slice(val.as_bytes()),
-            _ => buf.extend_from_slice(NAN_SEPERATOR),
-        }
-        buf.extend_from_slice(STRING_SEPERATOR);
-        if buf.len() >= BATCH_SIZE {
-            hasher.write(&buf);
-            buf.clear();
-        }
+    hasher.write(&(cb.len() as u64).to_le_bytes());
+
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
+    let mut records = vec![View::default(); RECORDS_PER_BATCH.min(longest_chunk)];
+    for arr in &chunks {
+        write_string_records(&mut hasher, arr, &mut records);
     }
-    hasher.write(&buf);
-    hasher.write(&count.to_le_bytes());
-    //find_invalid_utf8();
+
+    let validity: Vec<ChunkValidity> = chunks.iter().map(|a| (a.len(), a.validity())).collect();
+    write_validity_mask(&mut hasher, cb.null_count(), &validity);
     hasher.finish()
 }
 
@@ -385,21 +571,81 @@ fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
     Some(hasher.finish())
 }
 
-fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
-    let mut hasher = XxHash64::with_seed(SEED);
-    hasher.write(&hardcode_bytes(20));
-    let mut count: u64 = 0;
-    for val in cb.iter_str() {
-        count += 1;
-        match val {
-            Some(val) => {
-                hasher.write(val.as_bytes());
-                hasher.write(STRING_SEPERATOR);
-                hasher.write(&count.to_le_bytes());
-            },
-            _ => hasher.write(NAN_SEPERATOR)
+// Writes the record of the category every element stands for. record_of takes
+// the physical value of an element that isn't null.
+fn write_category_records<F: Fn(u32) -> View>(
+    hasher: &mut XxHash64,
+    physical: &UInt32Chunked,
+    record_of: F,
+) {
+    let longest_chunk = physical
+        .downcast_iter()
+        .map(|arr| arr.len())
+        .max()
+        .unwrap_or(0);
+    let mut records = vec![View::default(); RECORDS_PER_BATCH.min(longest_chunk)];
+    for arr in physical.downcast_iter() {
+        let mut is_valid = nulls_of(arr.validity()).map(|validity| validity.iter());
+        for batch in arr.values().as_slice().chunks(RECORDS_PER_BATCH) {
+            let out = &mut records[..batch.len()];
+            match is_valid.as_mut() {
+                None => {
+                    for (dst, category) in out.iter_mut().zip(batch) {
+                        *dst = record_of(*category);
+                    }
+                },
+                Some(is_valid) => {
+                    for ((dst, category), valid) in out.iter_mut().zip(batch).zip(is_valid.by_ref())
+                    {
+                        *dst = if valid {
+                            record_of(*category)
+                        } else {
+                            View::default()
+                        };
+                    }
+                },
+            }
+            hasher.write(bytemuck::cast_slice(out));
         }
     }
+}
+
+fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
+    let physical = cb.physical();
+    let mut hasher = XxHash64::with_seed(SEED);
+    hasher.write(&hardcode_bytes(20));
+    hasher.write(&(physical.len() as u64).to_le_bytes());
+
+    // every category is turned into a record once, the elements then only
+    // have to look theirs up
+    let rev_map = cb.get_rev_map();
+    let categories = rev_map.get_categories();
+    let writer = RecordWriter::new(categories);
+    let category_records: Vec<View> = categories
+        .views()
+        .iter()
+        .map(|view| writer.record(view))
+        .collect();
+    match &**rev_map {
+        RevMapping::Local(_, _) => {
+            write_category_records(&mut hasher, physical, |category| {
+                category_records[category as usize]
+            });
+        },
+        // with the global string cache the physical values are ids in the
+        // cache, which are mapped to a position in the categories
+        RevMapping::Global(local_idx, _, _) => {
+            write_category_records(&mut hasher, physical, |category| {
+                category_records[local_idx[&category] as usize]
+            });
+        },
+    }
+
+    let validity: Vec<ChunkValidity> = physical
+        .downcast_iter()
+        .map(|a| (a.len(), a.validity()))
+        .collect();
+    write_validity_mask(&mut hasher, physical.null_count(), &validity);
     hasher.finish()
 }
 
@@ -475,42 +721,3 @@ fn crash_period(_inputs: &[Series]) -> PolarsResult<Series> {
     }
     Ok(Series::new("hash".into(), vec![0u64]))
 }
-
-
-/*
-fn demo<T, const N: usize>(v: Vec<T>) -> [T; N] {
-    v.try_into()
-        .unwrap_or_else(|v: Vec<T>| panic!("Expected a Vec of length {} but it was {}", N, v.len()))
-}
-
-fn vec_loop(input: &[u8]) -> [u8; 2]{
-    let mut output = Vec::new();
-    for element in input {
-        output.push(*element);
-    }
-    demo(output)
-}
-
-fn is_invalid_utf8(sep:u16) -> bool {
-    let sparkle_heart = vec_loop(&sep.to_le_bytes());
-    let _sparkle_heart2 = str::from_utf8(&sparkle_heart);
-    match _sparkle_heart2 {
-        Ok(_sparkle_heart2) => {
-            return false; },
-        _ => { return true; }
-    }
-}
-
-fn find_invalid_utf8() -> u64 {
-    // 128u16 is invalid u16
-    // so is 129u16
-    //for i in 0u16..5000u16 {
-    for i in 129u16..5000u16 {
-        if is_invalid_utf8(i) {
-            println!("{}", i);
-            return 2u64;
-        }
-    }
-    return 1u64;
-}
-*/
