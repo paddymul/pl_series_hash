@@ -287,8 +287,16 @@ fn hash_datetime_chunked(cb: &DatetimeChunked) -> u64 {
     let chunks: Vec<_> = cb.downcast_iter().collect();
     hash_primitive(13, &extra, cb.len(), cb.null_count(), &chunks)
 }
-//  #[cfg(feature = "dtype-decimal")]
-// hash_func!(hash_decimal_chunked, &DecimalChunked, 17);
+hash_func!(hash_i128_chunked, Int128Chunked, 21);
+
+// A decimal is its integers scaled by 10 ** scale, so the same integers are a
+// different number at a different scale. The extra bytes are the precision, 0
+// when there isn't one (a real precision is at least 1), then the scale.
+fn hash_decimal_chunked(cb: &DecimalChunked) -> u64 {
+    let extra = [cb.precision().map_or(0, |precision| precision as u8), cb.scale() as u8];
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    hash_primitive(17, &extra, cb.len(), cb.null_count(), &chunks)
+}
 
 // String, categorical and enum columns hash as one 16 byte record for every
 // element, followed by the null mask:
@@ -663,13 +671,12 @@ fn hash_single_series(s:&Series) -> Option<u64> {
         DataType::Int16 => Some(hash_i16_chunked(s.i16().ok()?)),
         DataType::Int32 => Some(hash_i32_chunked(s.i32().ok()?)),
         DataType::Int64 => Some(hash_i64_chunked(s.i64().ok()?)),
-        //DataType::Int128 => Some(hash_i128_chunked(s.i128().ok()?)),
+        DataType::Int128 => Some(hash_i128_chunked(s.i128().ok()?)),
 
         DataType::Float32 => Some(hash_f32_chunked(s.f32().ok()?)),
         DataType::Float64 => Some(hash_f64_chunked(s.f64().ok()?)),
 
-        // #[cfg(feature = "dtype-decimal")]
-        // DataType::Decimal => Some(hash_decimal_chunked(s.decimal().ok()?)),
+        DataType::Decimal(_, _) => Some(hash_decimal_chunked(s.decimal().ok()?)),
 
         DataType::String => Some(hash_string_chunked(s.str().ok()?)),
 
