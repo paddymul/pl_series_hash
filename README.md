@@ -36,6 +36,12 @@ df.select(pl.all().pl_series_hash.hash_xx())
 pip install pl_series_hash
 ```
 
+## Supported polars versions
+
+CI runs the tests against polars 1.17.0 (the oldest supported) and the latest release, which is a 2.x release.  The plugin is built against version 0.49.1 of the Rust polars crate and loads in both.
+
+Dtypes that polars added after that Rust version are not hashed.  A `UInt128` column aborts the interpreter, the way Int128 did before it was supported.  `Float16` reaches the plugin as `Float32`, so it hashes the same as a `Float32` column with the same values.  `Map` raises a `ComputeError`, like List.  Supporting these takes a newer Rust polars: `UInt128` first appears in 0.52 and `Float16` in 0.53.
+
 ## properties of pl_series_hash
 
 The same values in a different dtype will result in different different hash values.
