@@ -5,8 +5,8 @@ use polars::prelude::*;
 use polars_arrow::array::{Array, PrimitiveArray, Utf8ViewArray, View};
 use polars_arrow::bitmap::utils::BitmapIter;
 use polars_arrow::bitmap::Bitmap;
-use polars_arrow::buffer::Buffer;
 use polars_arrow::types::NativeType;
+use polars_buffer::Buffer;
 use pyo3_polars::derive::polars_expr;
 use twox_hash::{XxHash3_64, XxHash64};
 
@@ -238,6 +238,16 @@ macro_rules! hash_func {
     };
 }
 
+// the same for the types that wrap integers, which keep them behind physical()
+macro_rules! hash_logical_func {
+    ($a:ident, $b:ty, $type_num:expr) => {
+        fn $a(cb: &$b) -> u64 {
+            let chunks: Vec<_> = cb.physical().downcast_iter().collect();
+            hash_primitive($type_num, &[], cb.len(), cb.null_count(), &chunks)
+        }
+    };
+}
+
 hash_func!(hash_i64_chunked, Int64Chunked, 1);
 hash_func!(hash_i32_chunked, Int32Chunked, 2);
 hash_func!(hash_i16_chunked, Int16Chunked, 3);
@@ -248,8 +258,8 @@ hash_func!(hash_u16_chunked, UInt16Chunked, 7);
 hash_func!(hash_u8_chunked, UInt8Chunked, 8);
 hash_func!(hash_f64_chunked, Float64Chunked, 9);
 hash_func!(hash_f32_chunked, Float32Chunked, 10);
-hash_func!(hash_time_chunked, TimeChunked, 15);
-hash_func!(hash_date_chunked, DateChunked, 16);
+hash_logical_func!(hash_time_chunked, TimeChunked, 15);
+hash_logical_func!(hash_date_chunked, DateChunked, 16);
 
 // The same integers are a different length of time in each unit. Written out
 // here so the byte doesn't depend on how polars numbers the enum.
@@ -262,7 +272,7 @@ fn time_unit_byte(unit: TimeUnit) -> u8 {
 }
 
 fn hash_duration_chunked(cb: &DurationChunked) -> u64 {
-    let chunks: Vec<_> = cb.downcast_iter().collect();
+    let chunks: Vec<_> = cb.physical().downcast_iter().collect();
     hash_primitive(
         14,
         &[time_unit_byte(cb.time_unit())],
@@ -284,17 +294,19 @@ fn hash_datetime_chunked(cb: &DatetimeChunked) -> u64 {
             extra.extend_from_slice(zone.as_bytes());
         },
     }
-    let chunks: Vec<_> = cb.downcast_iter().collect();
+    let chunks: Vec<_> = cb.physical().downcast_iter().collect();
     hash_primitive(13, &extra, cb.len(), cb.null_count(), &chunks)
 }
 hash_func!(hash_i128_chunked, Int128Chunked, 21);
+hash_func!(hash_u128_chunked, UInt128Chunked, 24);
+hash_func!(hash_f16_chunked, Float16Chunked, 25);
 
 // A decimal is its integers scaled by 10 ** scale, so the same integers are a
-// different number at a different scale. The extra bytes are the precision, 0
-// when there isn't one (a real precision is at least 1), then the scale.
+// different number at a different scale. The extra bytes are the precision and
+// then the scale.
 fn hash_decimal_chunked(cb: &DecimalChunked) -> u64 {
-    let extra = [cb.precision().map_or(0, |precision| precision as u8), cb.scale() as u8];
-    let chunks: Vec<_> = cb.downcast_iter().collect();
+    let extra = [cb.precision() as u8, cb.scale() as u8];
+    let chunks: Vec<_> = cb.physical().downcast_iter().collect();
     hash_primitive(17, &extra, cb.len(), cb.null_count(), &chunks)
 }
 
@@ -573,10 +585,10 @@ fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
 
 // Writes the record of the category every element stands for. record_of takes
 // the physical value of an element that isn't null.
-fn write_category_records<F: Fn(u32) -> View>(
+fn write_category_records<P: PolarsNumericType, F: FnMut(P::Native) -> View>(
     hasher: &mut XxHash64,
-    physical: &UInt32Chunked,
-    record_of: F,
+    physical: &ChunkedArray<P>,
+    mut record_of: F,
 ) {
     let longest_chunk = physical
         .downcast_iter()
@@ -610,36 +622,74 @@ fn write_category_records<F: Fn(u32) -> View>(
     }
 }
 
-fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
+// The record of a string, the same one a String column writes for it.
+fn record_of_str(s: &str) -> View {
+    let bytes = s.as_bytes();
+    let view = View::new_from_bytes(bytes, 0, 0);
+    if view.length <= View::MAX_INLINE_SIZE {
+        return view;
+    }
+    long_string_record(&view, XxHash3_64::oneshot(bytes))
+}
+
+const CATEGORY_CACHE_MAX_SLOTS: usize = 1 << 16;
+
+#[derive(Clone, Copy)]
+struct CategorySlot {
+    category: CatSize,
+    record: View,
+}
+
+// Turns the ids of categories into records. A mapping can hold the categories
+// of many series, so an id can be far from the others and the records are kept
+// in a direct mapped cache of a fixed size: an id that lands on a slot in use
+// replaces what was there.
+struct CategoryRecords<'a> {
+    mapping: &'a CategoricalMapping,
+    slots: Vec<CategorySlot>,
+}
+
+impl<'a> CategoryRecords<'a> {
+    fn new(mapping: &'a CategoricalMapping) -> Self {
+        let slots = mapping
+            .num_cats_upper_bound()
+            .clamp(1, CATEGORY_CACHE_MAX_SLOTS)
+            .next_power_of_two();
+        CategoryRecords {
+            mapping,
+            // no category has the id u32::MAX
+            slots: vec![
+                CategorySlot {
+                    category: CatSize::MAX,
+                    record: View::default(),
+                };
+                slots
+            ],
+        }
+    }
+
+    #[inline]
+    fn record(&mut self, category: CatSize) -> View {
+        let mask = self.slots.len() - 1;
+        let slot = &mut self.slots[category as usize & mask];
+        if slot.category != category {
+            slot.record = record_of_str(self.mapping.cat_to_str(category).unwrap_or(""));
+            slot.category = category;
+        }
+        slot.record
+    }
+}
+
+fn hash_categorical_chunked<T: PolarsCategoricalType>(cb: &CategoricalChunked<T>) -> u64 {
     let physical = cb.physical();
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(20));
     hasher.write(&(physical.len() as u64).to_le_bytes());
 
-    // every category is turned into a record once, the elements then only
-    // have to look theirs up
-    let rev_map = cb.get_rev_map();
-    let categories = rev_map.get_categories();
-    let writer = RecordWriter::new(categories);
-    let category_records: Vec<View> = categories
-        .views()
-        .iter()
-        .map(|view| writer.record(view))
-        .collect();
-    match &**rev_map {
-        RevMapping::Local(_, _) => {
-            write_category_records(&mut hasher, physical, |category| {
-                category_records[category as usize]
-            });
-        },
-        // with the global string cache the physical values are ids in the
-        // cache, which are mapped to a position in the categories
-        RevMapping::Global(local_idx, _, _) => {
-            write_category_records(&mut hasher, physical, |category| {
-                category_records[local_idx[&category] as usize]
-            });
-        },
-    }
+    let mut records = CategoryRecords::new(cb.get_mapping());
+    write_category_records(&mut hasher, physical, |category| {
+        records.record(category.as_cat())
+    });
 
     let validity: Vec<ChunkValidity> = physical
         .downcast_iter()
@@ -647,6 +697,15 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
         .collect();
     write_validity_mask(&mut hasher, physical.null_count(), &validity);
     hasher.finish()
+}
+
+// the ids of the categories are 8, 16 or 32 bits wide depending on the dtype
+fn hash_categorical_series(s: &Series) -> Option<u64> {
+    match s.dtype().cat_physical().ok()? {
+        CategoricalPhysical::U8 => Some(hash_categorical_chunked(s.cat8().ok()?)),
+        CategoricalPhysical::U16 => Some(hash_categorical_chunked(s.cat16().ok()?)),
+        CategoricalPhysical::U32 => Some(hash_categorical_chunked(s.cat32().ok()?)),
+    }
 }
 
 fn hash_null_series(_s:&Series) -> Option<u64> {
@@ -672,6 +731,8 @@ fn hash_single_series(s:&Series) -> Option<u64> {
         DataType::Int32 => Some(hash_i32_chunked(s.i32().ok()?)),
         DataType::Int64 => Some(hash_i64_chunked(s.i64().ok()?)),
         DataType::Int128 => Some(hash_i128_chunked(s.i128().ok()?)),
+        DataType::UInt128 => Some(hash_u128_chunked(s.u128().ok()?)),
+        DataType::Float16 => Some(hash_f16_chunked(s.f16().ok()?)),
 
         DataType::Float32 => Some(hash_f32_chunked(s.f32().ok()?)),
         DataType::Float64 => Some(hash_f64_chunked(s.f64().ok()?)),
@@ -693,8 +754,7 @@ fn hash_single_series(s:&Series) -> Option<u64> {
 
         //Object  skipped
         DataType::Null => hash_null_series(s),
-        DataType::Categorical(_, _) => Some(hash_categorical_chunked(s.categorical().ok()?)),
-        DataType::Enum(_, _) => Some(hash_categorical_chunked(s.categorical().ok()?)),
+        DataType::Categorical(_, _) | DataType::Enum(_, _) => hash_categorical_series(s),
         DataType::Struct(_) => hash_struct_series(s.struct_().ok()?),
         //once again why?
         //DataType::Unknown(_) => None,

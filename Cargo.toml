@@ -8,11 +8,15 @@ name = "pl_series_hash"
 crate-type= ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.25.0", features = ["extension-module", "abi3-py39"] }
-pyo3-polars = { version = "0.22.0", features = ["derive", "dtype-array", "dtype-decimal"] }
+# pyo3 0.29.3 initializes its reference pool, which allocates, when it attaches to
+# Python. The allocator in pyo3-polars attaches to Python on the first allocation, so
+# with 0.29.3 the module recurses until the stack overflows when it is imported.
+pyo3 = { version = "=0.29.0", features = ["extension-module", "abi3-py39"] }
+pyo3-polars = { version = "0.28.0", features = ["derive", "dtype-array", "dtype-decimal"] }
 serde = { version = "1", features = ["derive"] }
-polars = { version = "0.49.1", features = ["dtype-struct", "dtype-array", "dtype-i8", "dtype-i16", "dtype-u8", "dtype-u16", "dtype-i128", "dtype-decimal"] }
-polars-arrow = { version = "0.49.1", default-features = false }
+polars = { version = "0.55.2", features = ["dtype-struct", "dtype-array", "dtype-i8", "dtype-i16", "dtype-u8", "dtype-u16", "dtype-i128", "dtype-u128", "dtype-f16", "dtype-decimal"] }
+polars-arrow = { version = "0.55.2", default-features = false }
+polars-buffer = { version = "0.55.2", default-features = false }
 twox-hash = "2.1.2"
 bytemuck = "1.23"
 
