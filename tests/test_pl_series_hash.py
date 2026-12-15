@@ -1,6 +1,6 @@
 import polars as pl
-from pl_series_hash import hash_xx
 
+from pl_series_hash import hash_xx
 
 U64_5_3_20_HASH = 6142793559755377588
 
@@ -34,7 +34,7 @@ def test_hash_i64_same_u64():
     # verify that the exact same values as a different type result in a different hash
     actual = hash_sequence([5, 3, 20], pl.Int64)
     assert actual == I64_5_3_20_HASH
-    assert not U64_5_3_20_HASH == I64_5_3_20_HASH
+    assert U64_5_3_20_HASH != I64_5_3_20_HASH
 
 
 def test_hash_i64():
@@ -83,17 +83,17 @@ def test_hash_u64_nan():
 
     hash_1 = 6959525719124025770
     assert result_1 == hash_1
-    assert not hash_1 == U64_5_3_20_HASH  # make sure adding a nan changes the hash
+    assert hash_1 != U64_5_3_20_HASH  # make sure adding a nan changes the hash
 
     result_2 = hash_sequence([5, 3, 20, None], dtype=pl.UInt64)
     hash_2 = 11887503197445608313
     assert result_2 == hash_2
     assert (
-        not hash_2 == hash_1
+        hash_2 != hash_1
     )
 
     # make sure changing the position of the nan changes the result
-    assert not hash_2 == U64_5_3_20_HASH
+    assert hash_2 != U64_5_3_20_HASH
 
 
 def test_hash_null_str():
@@ -105,7 +105,7 @@ def test_hash_null_str():
 
     hash_2 = 13508961007917248260
     assert hash_2 == result_2
-    assert not hash_1 == hash_2
+    assert hash_1 != hash_2
 
 
 def test_hash_str():
@@ -121,7 +121,7 @@ def test_hash_str():
 
     hash_2 = 13996995000229945778
     assert hash_2 == result_2
-    assert not hash_1 == hash_2
+    assert hash_1 != hash_2
 
 def test_enum():
     bears_enum = pl.Enum(["Polar", "Panda", "Brown"])
@@ -131,7 +131,7 @@ def test_enum():
     assert enum_result == 9667549460406375702
 
     #we should get a different answer if this was strings
-    assert not enum_result == hash_sequence(vals)
+    assert enum_result != hash_sequence(vals)
 
 def test_categorical():
     #categorical and enum are treated the same on the rust side
@@ -142,7 +142,7 @@ def test_categorical():
     assert enum_result == 9667549460406375702
 
     #we should get a different answer if this was strings
-    assert not enum_result == hash_sequence(vals)
+    assert enum_result != hash_sequence(vals)
 
 
 def test_namespaced_function():
