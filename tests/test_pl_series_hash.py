@@ -693,8 +693,8 @@ I64_LEN_8_NULL_LAST = 10343034103732826918
 I64_LEN_9_NULL_LAST = 12002456552322647438
 I64_LEN_16_NULL_LAST = 5563051053280165990
 I64_LEN_17_NULL_LAST = 8152067655847903999
-I64_LEN_8_ALL_NULL = 15444338851224867659
-I64_LEN_9_ALL_NULL = 4833613076535322558
+I64_LEN_8_ALL_NULL = 13175232848066770874
+I64_LEN_9_ALL_NULL = 5330568890576223183
 
 
 def test_hash_null_mask_byte_boundaries():
@@ -719,6 +719,95 @@ def test_hash_null_mask_byte_boundaries():
         I64_LEN_9_ALL_NULL,
     ]
     assert len(set(all_hashes)) == len(all_hashes)
+
+
+# A series of nothing but nulls is hashed as its type, its length and one byte,
+# with no values and no null mask
+
+# the hash of [None, None, None]
+ALL_NULL_LEN_3 = [
+    (pl.Int8, 5143899155850221642),
+    (pl.Int16, 1177823663084462713),
+    (pl.Int32, 13270004621779943473),
+    (pl.Int64, 13733047955076266828),
+    (pl.UInt8, 14393302782005618376),
+    (pl.UInt16, 16332964613483726869),
+    (pl.UInt32, 7727796670913577176),
+    (pl.UInt64, 3147110663177062701),
+    (pl.Float32, 12267488000442072097),
+    (pl.Float64, 5875346652498923279),
+    (pl.Boolean, 600248123930162391),
+    (pl.String, 6915673515939102289),
+    (pl.Date, 2640039987081785404),
+    (pl.Time, 18100290633436716376),
+    (pl.Datetime("ns"), 1769802992942626126),
+    (pl.Datetime("us"), 9080706337554133614),
+    (pl.Datetime("ms"), 7726672255915410772),
+    (pl.Datetime("us", "UTC"), 10264235831061400805),
+    (pl.Duration("ns"), 12028612930843937260),
+    (pl.Duration("ms"), 3970518592685235488),
+    (pl.Decimal(18, 2), 4703946145814140559),
+    (pl.Decimal(18, 3), 2346871386693350093),
+    (pl.Categorical, 9878016282673620330),
+    (pl.Null, 10481878672894959877),
+]
+ALL_NULL_LEN_3_INT128 = 13945554812920572642
+I64_LEN_5000_ALL_NULL = 7142026137687909288
+NULL_LEN_1 = 410371326222433092
+NULL_NO_ELEMENTS = 3936729522424231509
+STRUCT_ALL_NULL_FIELD = 2457736796936608905
+ARRAY_ALL_NULL_ROW = 13289774276706626186
+
+
+@pytest.mark.parametrize(("dtype", "expected"), ALL_NULL_LEN_3, ids=[str(dtype) for dtype, _ in ALL_NULL_LEN_3])
+def test_hash_all_null(dtype, expected):
+    assert hash_sequence([None, None, None], dtype) == expected
+
+
+@requires_int128
+def test_hash_all_null_i128():
+    assert hash_sequence([None, None, None], pl.Int128) == ALL_NULL_LEN_3_INT128
+
+
+def test_hash_all_null_enum_same_as_categorical():
+    # a categorical and an enum with the same strings hash the same, and with
+    # nothing but nulls there are no strings
+    assert hash_sequence([None, None, None], pl.Enum(["a", "b"])) == dict(ALL_NULL_LEN_3)[pl.Categorical]
+
+
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Boolean, pl.String, pl.Categorical, pl.Null], ids=str)
+def test_hash_all_null_lengths_differ(dtype):
+    lengths = [1, 2, 3, 7, 8, 9, 63, 64, 65, 5000]
+    hashes = [hash_sequence([None] * n, dtype) for n in lengths]
+    assert len(set(hashes)) == len(hashes)
+    # no elements is not all null, it is hashed like a series without nulls
+    assert hash_sequence([], dtype) not in hashes
+
+
+def test_hash_all_null_longer_than_batch():
+    assert hash_sequence([None] * 5000, pl.Int64) == I64_LEN_5000_ALL_NULL
+
+
+def test_hash_null_dtype():
+    # a Null column is nothing but nulls, so its length is all there is to it
+    assert hash_sequence([None], pl.Null) == NULL_LEN_1
+    assert hash_sequence([], pl.Null) == NULL_NO_ELEMENTS
+    assert hash_sequence([None, None, None], pl.Null) != hash_sequence([None, None, None], pl.Int64)
+    assert hash_sequence([], pl.Null) != hash_sequence([], pl.Int64)
+
+
+def test_hash_struct_with_all_null_field():
+    with_nulls = pl.DataFrame({"x": [1, 2, 3], "y": pl.Series([None] * 3, dtype=pl.String)}).to_struct("s")
+    assert hash_series(with_nulls) == STRUCT_ALL_NULL_FIELD
+    with_empty = pl.DataFrame({"x": [1, 2, 3], "y": ["", "", ""]}).to_struct("s")
+    assert hash_series(with_empty) != STRUCT_ALL_NULL_FIELD
+
+
+def test_hash_array_with_all_null_row():
+    arr = pl.Series([[1, 2], [None, None], [3, None]], dtype=pl.Array(pl.Int64, 2))
+    assert hash_series(arr) == ARRAY_ALL_NULL_ROW
+    zeros = pl.Series([[1, 2], [0, 0], [3, None]], dtype=pl.Array(pl.Int64, 2))
+    assert hash_series(zeros) != ARRAY_ALL_NULL_ROW
 
 
 # Series that must hash the same
@@ -916,9 +1005,9 @@ def test_hash_ignores_values_under_nulls_bool():
 STR_EMPTY_EMPTY = 8060264607588616470
 STR_EMPTY_NULL = 8475560168579443334
 STR_NULL_EMPTY = 13659321752093995981
-STR_NULL_NULL = 3138050487390071527
+STR_NULL_NULL = 13022512141431716715
 STR_EMPTY = 7160180000875191869
-STR_NULL = 17595892479243572280
+STR_NULL = 15555955631468121255
 STR_NO_ELEMENTS = 11789976452855695353
 
 
@@ -1216,8 +1305,8 @@ CAT_NO_NULLS = 1483973354103141113
 CAT_NULL_AT_0 = 5289891374301438889
 CAT_NULL_AT_1 = 7894372304239012103
 CAT_NULL_AT_3 = 13489547917944995024
-CAT_ALL_NULL_LEN_1 = 5016166059133923991
-CAT_ALL_NULL_LEN_2 = 7617324032787544701
+CAT_ALL_NULL_LEN_1 = 5368685973730456516
+CAT_ALL_NULL_LEN_2 = 5542156427445668641
 CAT_NO_ELEMENTS = 5179418077718049894
 
 
