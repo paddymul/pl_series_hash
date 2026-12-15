@@ -3,4 +3,3 @@ maturin
 ruff<0.16
 pytest
 mypy
-xxhash

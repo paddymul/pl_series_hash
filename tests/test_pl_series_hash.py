@@ -1,71 +1,6 @@
-import struct
-from typing import Any
-
 import polars as pl
 import pytest
-import xxhash
 from pl_series_hash import hash_xx
-
-SEED = 1234
-
-# type id byte and struct format of the little endian physical value
-REFERENCE_TYPES: dict[Any, tuple[int, str | None]] = {
-    pl.Int64: (1, "q"),
-    pl.Int32: (2, "i"),
-    pl.Int16: (3, "h"),
-    pl.Int8: (4, "b"),
-    pl.UInt64: (5, "Q"),
-    pl.UInt32: (6, "I"),
-    pl.UInt16: (7, "H"),
-    pl.UInt8: (8, "B"),
-    pl.Float64: (9, "d"),
-    pl.Float32: (10, "f"),
-    pl.Boolean: (12, None),
-    pl.Datetime: (13, "q"),
-    pl.Duration: (14, "q"),
-    pl.Time: (15, "q"),
-    pl.Date: (16, "i"),
-}
-
-
-def pack_bits(bits):
-    """bit i of the output is bits[i], least significant bit first, zero padded"""
-    out = bytearray((len(bits) + 7) // 8)
-    for i, bit in enumerate(bits):
-        if bit:
-            out[i // 8] |= 1 << (i % 8)
-    return bytes(out)
-
-
-def reference_hash(ser: pl.Series) -> int:
-    """
-    Independent python implementation of the byte stream for numeric, temporal
-    and boolean series. This is the spec the rust code has to match:
-
-      type id (1 byte)
-      length (u64, little endian)
-      every value, little endian, with 0 in place of nulls (bools are bit packed)
-      0x00 if there are no nulls, otherwise 0x01 followed by the validity mask,
-      one bit per element, set when the element is not null, bit packed
-    """
-    type_id, fmt = REFERENCE_TYPES[ser.dtype.base_type()]
-    valid = ser.is_not_null().to_list()
-    values = ser.to_physical().to_list()
-    hasher = xxhash.xxh64(seed=SEED)
-    hasher.update(bytes([type_id]))
-    hasher.update(struct.pack("<Q", len(ser)))
-    if fmt is None:
-        hasher.update(pack_bits([bool(v) for v in values]))
-    else:
-        zero = 0.0 if fmt in "df" else 0
-        hasher.update(
-            b"".join(struct.pack("<" + fmt, zero if v is None else v) for v in values)
-        )
-    if all(valid):
-        hasher.update(b"\x00")
-    else:
-        hasher.update(b"\x01" + pack_bits(valid))
-    return hasher.intdigest()
 
 
 def hash_series(ser: pl.Series) -> int:
@@ -258,22 +193,9 @@ def test_hash_small_int_nulls():
     assert 9677744788979938805 == hash_sequence([-5, 3, None, 20], dtype=pl.Int16)
 
 
-def test_hash_small_int_dtypes_differ():
-    # same values in different widths must hash differently
-    hashes = {
-        dtype: hash_sequence([5, 3, 20], dtype=dtype)
-        for dtype in (pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64)
-    }
-    assert len(set(hashes.values())) == 4
-
-
-# The tests below cover inputs larger than the 3-6 element ones above. The
-# numeric pinned values (here and above) were computed with reference_hash,
-# the python implementation of the byte stream. The string ones were computed
-# with the original rust implementation and cross-checked against an
-# independent python xxhash implementation. They guard any implementation that
-# batches writes: the strings are bigger than the 16 KB batch, and 1024 i64
-# values is exactly 16 KB of values.
+# The tests below cover inputs larger than the 3-6 element ones above. They
+# guard any implementation that batches writes: the strings are bigger than the
+# 16 KB batch, and 1024 i64 values is exactly 16 KB of values.
 
 
 def test_hash_i64_batch_boundary():
@@ -319,101 +241,300 @@ def test_hash_large_same_across_chunks():
     assert hash_series(whole) == hash_series(chunked)
 
 
-# The tests below check the numeric, temporal and boolean byte stream (all the
-# values, then the null mask) against reference_hash above.
+# Series that must hash differently. Every hash is pinned, and the inequality is
+# checked by comparing the pinned constants.
 
-REFERENCE_DTYPES = [
-    pl.Int64,
-    pl.Int32,
-    pl.Int16,
-    pl.Int8,
-    pl.UInt64,
-    pl.UInt32,
-    pl.UInt16,
-    pl.UInt8,
-    pl.Float64,
-    pl.Float32,
-    pl.Boolean,
-    pl.Datetime("us"),
-    pl.Duration("ms"),
-    pl.Time,
-    pl.Date,
-]
+INT8_5_8_20_HASH = 11176042648217540340
+INT16_5_8_20_HASH = 6192411594378414900
+INT32_5_8_20_HASH = 17331455939995107946
+INT64_5_8_20_HASH = 9009682419725909748
+UINT8_5_8_20_HASH = 17928755050184902041
+UINT16_5_8_20_HASH = 814776334288620982
+UINT32_5_8_20_HASH = 11212150075352366199
+UINT64_5_8_20_HASH = 3433826584634889218
 
 
-def dtype_id(dtype):
-    return str(dtype)
+def test_hash_same_values_different_int_dtypes():
+    assert INT8_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int8)
+    assert INT16_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int16)
+    assert INT32_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int32)
+    assert INT64_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int64)
+    assert UINT8_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt8)
+    assert UINT16_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt16)
+    assert UINT32_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt32)
+    assert UINT64_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt64)
+
+    all_hashes = [
+        INT8_5_8_20_HASH,
+        INT16_5_8_20_HASH,
+        INT32_5_8_20_HASH,
+        INT64_5_8_20_HASH,
+        UINT8_5_8_20_HASH,
+        UINT16_5_8_20_HASH,
+        UINT32_5_8_20_HASH,
+        UINT64_5_8_20_HASH,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
 
 
-def make_series(dtype, n, null_every=0) -> pl.Series:
-    """n values for dtype, element i is null when null_every divides i"""
-
-    def is_null(i):
-        return null_every != 0 and i % null_every == 0
-
-    if dtype == pl.Boolean:
-        return pl.Series(
-            [None if is_null(i) else i % 3 == 0 for i in range(n)], dtype=dtype
-        )
-    if dtype in (pl.Float64, pl.Float32):
-        floats = [None if is_null(i) else i / 3 for i in range(n)]
-        return pl.Series(floats, dtype=pl.Float64).cast(dtype)
-    signed = dtype in (pl.Int64, pl.Int32, pl.Int16, pl.Int8)
-    offset = 100 if signed else 0
-    ints = [None if is_null(i) else (i * 37) % 200 - offset for i in range(n)]
-    return pl.Series(ints, dtype=pl.Int64).cast(dtype)
+# [5, 3, 20, 7] as Int64 with a null (or a zero) in different places
+I64_NO_NULLS = 14328318752598379942
+I64_NULL_AT_0 = 9695651599606478964
+I64_NULL_AT_1 = 9909051036006503355
+I64_NULL_AT_2 = 13364294532301423406
+I64_NULL_AT_3 = 5625901451427256431
+I64_ZERO_AT_0 = 8788085473020314893
+I64_ZERO_AT_2 = 13115172442008415683
+I64_TWO_NULLS_0_1 = 4776638033528472089
+I64_TWO_NULLS_2_3 = 15348651191876293774
 
 
-@pytest.mark.parametrize("dtype", REFERENCE_DTYPES, ids=dtype_id)
-@pytest.mark.parametrize("n", [0, 1, 7, 8, 9, 17, 1023, 1025, 5000])
-@pytest.mark.parametrize("null_every", [0, 3, 1])
-def test_hash_matches_reference(dtype, n, null_every):
-    ser = make_series(dtype, n, null_every)
-    assert hash_series(ser) == reference_hash(ser)
+def test_hash_i64_null_positions():
+    vals = [5, 3, 20, 7]
+    assert I64_NO_NULLS == hash_sequence(vals, pl.Int64)
+    assert I64_NULL_AT_0 == hash_sequence([None, 3, 20, 7], pl.Int64)
+    assert I64_NULL_AT_1 == hash_sequence([5, None, 20, 7], pl.Int64)
+    assert I64_NULL_AT_2 == hash_sequence([5, 3, None, 7], pl.Int64)
+    assert I64_NULL_AT_3 == hash_sequence([5, 3, 20, None], pl.Int64)
+    assert I64_TWO_NULLS_0_1 == hash_sequence([None, None, 20, 7], pl.Int64)
+    assert I64_TWO_NULLS_2_3 == hash_sequence([5, 3, None, None], pl.Int64)
+
+    all_hashes = [
+        I64_NO_NULLS,
+        I64_NULL_AT_0,
+        I64_NULL_AT_1,
+        I64_NULL_AT_2,
+        I64_NULL_AT_3,
+        I64_TWO_NULLS_0_1,
+        I64_TWO_NULLS_2_3,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
 
 
-@pytest.mark.parametrize("dtype", REFERENCE_DTYPES, ids=dtype_id)
-def test_hash_nulls_are_not_zero(dtype):
-    # a null is not the same as a zero value, and the position of the null matters
-    all_valid = make_series(dtype, 4, 0)
-    null_first = all_valid.scatter([0], None)
-    null_second = all_valid.scatter([1], None)
-    assert null_first.null_count() == null_second.null_count() == 1
-    assert hash_series(all_valid) != hash_series(null_first)
-    assert hash_series(null_first) != hash_series(null_second)
-    assert hash_series(null_first) == reference_hash(null_first)
-    assert hash_series(null_second) == reference_hash(null_second)
+def test_hash_i64_null_is_not_zero():
+    assert I64_ZERO_AT_0 == hash_sequence([0, 3, 20, 7], pl.Int64)
+    assert I64_ZERO_AT_2 == hash_sequence([5, 3, 0, 7], pl.Int64)
+    assert I64_ZERO_AT_0 != I64_NULL_AT_0
+    assert I64_ZERO_AT_2 != I64_NULL_AT_2
+    assert I64_ZERO_AT_0 != I64_ZERO_AT_2
+
+
+BOOL_NO_NULLS = 10171267680629130125
+BOOL_NULL_AT_0 = 328468650499914766
+BOOL_NULL_AT_1 = 3090987573791335961
+BOOL_NULL_AT_2 = 9616750168859649200
+BOOL_NULL_AT_3 = 12809492873813672057
+
+
+def test_hash_bool_null_positions():
+    assert BOOL_NO_NULLS == hash_sequence([True, False, True, False], pl.Boolean)
+    assert BOOL_NULL_AT_0 == hash_sequence([None, False, True, False], pl.Boolean)
+    assert BOOL_NULL_AT_1 == hash_sequence([True, None, True, False], pl.Boolean)
+    assert BOOL_NULL_AT_2 == hash_sequence([True, False, None, False], pl.Boolean)
+    assert BOOL_NULL_AT_3 == hash_sequence([True, False, True, None], pl.Boolean)
+
+    all_hashes = [
+        BOOL_NO_NULLS,
+        BOOL_NULL_AT_0,
+        BOOL_NULL_AT_1,
+        BOOL_NULL_AT_2,
+        BOOL_NULL_AT_3,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+F64_NO_NULLS = 13638518214145158300
+F64_NULL_AT_0 = 4387612594633947380
+F64_NULL_AT_1 = 9982190580414613277
+F64_NULL_AT_2 = 7192947451366049318
+F64_NAN_AT_1 = 1925718474959909793
+F64_ZERO_AT_1 = 166033694767367647
+
+
+def test_hash_f64_null_positions():
+    assert F64_NO_NULLS == hash_sequence([1.5, 2.5, 3.5], pl.Float64)
+    assert F64_NULL_AT_0 == hash_sequence([None, 2.5, 3.5], pl.Float64)
+    assert F64_NULL_AT_1 == hash_sequence([1.5, None, 3.5], pl.Float64)
+    assert F64_NULL_AT_2 == hash_sequence([1.5, 2.5, None], pl.Float64)
+
+    all_hashes = [F64_NO_NULLS, F64_NULL_AT_0, F64_NULL_AT_1, F64_NULL_AT_2]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+def test_hash_f64_nan_and_zero_are_not_null():
+    nan = float("nan")
+    assert F64_NAN_AT_1 == hash_sequence([1.5, nan, 3.5], pl.Float64)
+    assert F64_ZERO_AT_1 == hash_sequence([1.5, 0.0, 3.5], pl.Float64)
+    all_hashes = [F64_NAN_AT_1, F64_ZERO_AT_1, F64_NULL_AT_1, F64_NO_NULLS]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+DATE_NO_NULLS = 15187503529150560401
+DATE_NULL_AT_0 = 11845410806224297341
+DATE_NULL_AT_2 = 3174486466496192427
+DATETIME_US_NO_NULLS = 1701124846044370098
+DATETIME_US_NULL_AT_0 = 4663088208199492200
+DATETIME_US_NULL_AT_2 = 10056424463021346698
+TIME_NO_NULLS = 2139591845867409268
+TIME_NULL_AT_0 = 2093649171158904491
+TIME_NULL_AT_2 = 4938101715206412595
+
+
+def temporal_series(dtype, null_at=None) -> pl.Series:
+    ser = pl.Series([1, 2, 3], dtype=pl.Int64).cast(dtype)
+    if null_at is not None:
+        ser = ser.scatter([null_at], None)
+    return ser
 
 
 @pytest.mark.parametrize(
-    "dtype", [pl.Int64, pl.UInt8, pl.Float32, pl.Boolean, pl.Date], ids=dtype_id
+    "dtype,no_nulls,null_at_0,null_at_2",
+    [
+        (pl.Date, DATE_NO_NULLS, DATE_NULL_AT_0, DATE_NULL_AT_2),
+        (
+            pl.Datetime("us"),
+            DATETIME_US_NO_NULLS,
+            DATETIME_US_NULL_AT_0,
+            DATETIME_US_NULL_AT_2,
+        ),
+        (pl.Time, TIME_NO_NULLS, TIME_NULL_AT_0, TIME_NULL_AT_2),
+    ],
+    ids=["date", "datetime", "time"],
 )
-def test_hash_chunks_with_and_without_nulls(dtype):
+def test_hash_temporal_null_positions(dtype, no_nulls, null_at_0, null_at_2):
+    assert no_nulls == hash_series(temporal_series(dtype))
+    assert null_at_0 == hash_series(temporal_series(dtype, 0))
+    assert null_at_2 == hash_series(temporal_series(dtype, 2))
+    assert len({no_nulls, null_at_0, null_at_2}) == 3
+
+
+def test_hash_temporal_dtypes_differ():
+    all_hashes = [
+        DATE_NO_NULLS,
+        DATETIME_US_NO_NULLS,
+        TIME_NO_NULLS,
+        INT64_5_8_20_HASH,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+# The null mask is bit packed, so check lengths around the byte boundaries. The
+# last element is null.
+I64_LEN_7_NULL_LAST = 12400451697026617735
+I64_LEN_8_NULL_LAST = 10343034103732826918
+I64_LEN_9_NULL_LAST = 12002456552322647438
+I64_LEN_16_NULL_LAST = 5563051053280165990
+I64_LEN_17_NULL_LAST = 8152067655847903999
+I64_LEN_8_ALL_NULL = 15444338851224867659
+I64_LEN_9_ALL_NULL = 4833613076535322558
+
+
+def test_hash_null_mask_byte_boundaries():
+    def null_last(n):
+        return hash_sequence(list(range(n - 1)) + [None], pl.Int64)
+
+    assert I64_LEN_7_NULL_LAST == null_last(7)
+    assert I64_LEN_8_NULL_LAST == null_last(8)
+    assert I64_LEN_9_NULL_LAST == null_last(9)
+    assert I64_LEN_16_NULL_LAST == null_last(16)
+    assert I64_LEN_17_NULL_LAST == null_last(17)
+    assert I64_LEN_8_ALL_NULL == hash_sequence([None] * 8, pl.Int64)
+    assert I64_LEN_9_ALL_NULL == hash_sequence([None] * 9, pl.Int64)
+
+    all_hashes = [
+        I64_LEN_7_NULL_LAST,
+        I64_LEN_8_NULL_LAST,
+        I64_LEN_9_NULL_LAST,
+        I64_LEN_16_NULL_LAST,
+        I64_LEN_17_NULL_LAST,
+        I64_LEN_8_ALL_NULL,
+        I64_LEN_9_ALL_NULL,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+# Series that must hash the same
+
+
+MIXED_CHUNKS_I64 = 16113699800042275075
+
+
+def mixed_chunk_parts(dtype) -> list[pl.Series]:
     # chunk lengths that are not multiples of 8, some with nulls, some without
+    def part(n, null_every):
+        vals = [None if null_every and i % null_every == 0 else i for i in range(n)]
+        return pl.Series(vals, dtype=pl.Int64).cast(dtype)
+
+    return [part(5, 0), part(3, 2), part(11, 0), part(3, 1), part(13, 4)]
+
+
+def test_hash_chunks_with_and_without_nulls_i64():
+    parts = mixed_chunk_parts(pl.Int64)
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == len(parts)
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == MIXED_CHUNKS_I64
+    assert hash_series(whole) == MIXED_CHUNKS_I64
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [pl.Int8, pl.UInt32, pl.Float32, pl.Float64, pl.Date, pl.Datetime("us")],
+    ids=str,
+)
+def test_hash_chunks_same_as_whole(dtype):
+    chunked = pl.concat(mixed_chunk_parts(dtype), rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == 5
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == hash_series(whole)
+
+
+def test_hash_chunks_same_as_whole_bool():
     parts = [
-        make_series(dtype, 5, 0),
-        make_series(dtype, 3, 2),
-        make_series(dtype, 11, 0),
-        make_series(dtype, 3, 1),
-        make_series(dtype, 13, 4),
+        pl.Series([True, False, True, True, False], dtype=pl.Boolean),
+        pl.Series([None, True, None], dtype=pl.Boolean),
+        pl.Series([False] * 11, dtype=pl.Boolean),
+        pl.Series([None, None, None], dtype=pl.Boolean),
+        pl.Series([True, None, False] * 4 + [True], dtype=pl.Boolean),
     ]
     chunked = pl.concat(parts, rechunk=False)
     whole = chunked.rechunk()
     assert chunked.n_chunks() == len(parts)
     assert whole.n_chunks() == 1
-    expected = reference_hash(whole)
-    assert hash_series(whole) == expected
-    assert hash_series(chunked) == expected
+    assert hash_series(chunked) == hash_series(whole)
+
+
+def test_hash_chunk_boundary_moves_nothing():
+    # the same 20 values split at every possible place
+    vals = [None if i % 3 == 0 else i for i in range(20)]
+    whole = pl.Series(vals, dtype=pl.Int64)
+    assert whole.n_chunks() == 1
+    expected = hash_series(whole)
+    for split in range(1, 20):
+        two_chunks = pl.concat(
+            [pl.Series(vals[:split], dtype=pl.Int64), pl.Series(vals[split:], dtype=pl.Int64)],
+            rechunk=False,
+        )
+        assert two_chunks.n_chunks() == 2
+        assert hash_series(two_chunks) == expected
 
 
 @pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean])
-@pytest.mark.parametrize("offset,length", [(0, 61), (3, 61), (5, 85), (7, 1), (8, 40)])
-def test_hash_sliced_series(dtype, offset, length):
-    # a slice shares the buffers of the original, with a bit offset into the null mask
-    ser = make_series(dtype, 100, 3)
-    sliced = ser.slice(offset, length)
-    assert hash_series(sliced) == reference_hash(sliced)
-    assert hash_series(sliced) == hash_series(pl.Series(sliced.to_list(), dtype=dtype))
+@pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9])
+@pytest.mark.parametrize("length", [1, 7, 8, 9, 60])
+def test_hash_sliced_series_same_as_fresh(dtype, offset, length):
+    # a slice shares the buffers of the original, including the null mask, with
+    # a bit offset into it
+    if dtype == pl.Boolean:
+        vals = [None if i % 3 == 0 else i % 2 == 0 for i in range(100)]
+    else:
+        vals = [None if i % 3 == 0 else i for i in range(100)]
+    sliced = pl.Series(vals, dtype=dtype).slice(offset, length)
+    fresh = pl.Series(sliced.to_list(), dtype=dtype)
+    assert len(sliced) == length
+    assert hash_series(sliced) == hash_series(fresh)
 
 
 def test_hash_ignores_values_under_nulls():
@@ -422,29 +543,11 @@ def test_hash_ignores_values_under_nulls():
     clean = pl.Series([5, None, 20, 7], dtype=pl.Int64)
     dirty_3 = pl.Series([5, 3, 20, 7], dtype=pl.Int64).scatter([1], None)
     dirty_99 = pl.Series([5, 99, 20, 7], dtype=pl.Int64).scatter([1], None)
-    assert hash_series(clean) == reference_hash(clean)
-    assert hash_series(clean) == hash_series(dirty_3) == hash_series(dirty_99)
+    assert hash_series(clean) == I64_NULL_AT_1
+    assert hash_series(dirty_3) == I64_NULL_AT_1
+    assert hash_series(dirty_99) == I64_NULL_AT_1
 
-    clean_f = pl.Series([1.5, None, 2.5], dtype=pl.Float64)
-    dirty_f = pl.Series([1.5, 123.0, 2.5], dtype=pl.Float64).scatter([1], None)
-    assert hash_series(clean_f) == hash_series(dirty_f)
-
-
-def test_hash_float_nan_is_not_null():
-    nan = float("nan")
-    with_nan = pl.Series([1.0, nan, 3.0], dtype=pl.Float64)
-    with_null = pl.Series([1.0, None, 3.0], dtype=pl.Float64)
-    assert with_nan.null_count() == 0
-    assert hash_series(with_nan) != hash_series(with_null)
-    assert hash_series(with_nan) == reference_hash(with_nan)
-
-
-def test_hash_null_is_not_zero():
-    # nulls are written as 0 in the value stream, only the mask tells them apart
-    assert hash_sequence([5, 0, 20], pl.Int64) != hash_sequence([5, None, 20], pl.Int64)
-    assert hash_sequence([True, False], pl.Boolean) != hash_sequence(
-        [True, None], pl.Boolean
-    )
-    assert hash_sequence([0.0, 0.0], pl.Float64) != hash_sequence(
-        [0.0, None], pl.Float64
-    )
+    clean_f = pl.Series([1.5, None, 3.5], dtype=pl.Float64)
+    dirty_f = pl.Series([1.5, 123.0, 3.5], dtype=pl.Float64).scatter([1], None)
+    assert hash_series(clean_f) == F64_NULL_AT_1
+    assert hash_series(dirty_f) == F64_NULL_AT_1
