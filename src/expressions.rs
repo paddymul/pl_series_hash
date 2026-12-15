@@ -38,54 +38,111 @@ const BATCH_SIZE: usize = 16 * 1024;
 // change the hash. The mask is bit packed across chunk boundaries, so the hash
 // doesn't depend on how the series is chunked.
 
-// Packs bits, least significant bit first, and hashes them in batches.
+// Packs bits, least significant bit first, and hashes them in batches. Bits go
+// in 64 at a time, so a bitmap that doesn't start on a byte boundary, or a
+// packer that is part way through a byte, costs a shift instead of a push per bit.
 struct BitPacker {
     buf: Vec<u8>,
+    // bits waiting for the rest of their byte, fewer than 8
     acc: u8,
-    nbits: u8,
+    nbits: u32,
 }
 
 impl BitPacker {
     fn new() -> Self {
         BitPacker {
-            buf: Vec::with_capacity(BATCH_SIZE),
+            // a word is 8 bytes and is written while buf is below BATCH_SIZE
+            buf: Vec::with_capacity(BATCH_SIZE + 8),
             acc: 0,
             nbits: 0,
         }
     }
 
     #[inline]
-    fn push(&mut self, bit: bool, hasher: &mut XxHash64) {
-        self.acc |= (bit as u8) << self.nbits;
-        self.nbits += 1;
-        if self.nbits == 8 {
-            self.buf.push(self.acc);
-            self.acc = 0;
-            self.nbits = 0;
-            if self.buf.len() >= BATCH_SIZE {
-                hasher.write(&self.buf);
-                self.buf.clear();
+    fn flush_if_full(&mut self, hasher: &mut XxHash64) {
+        if self.buf.len() >= BATCH_SIZE {
+            hasher.write(&self.buf);
+            self.buf.clear();
+        }
+    }
+
+    // Appends 64 bits. bit 0 of the word comes first.
+    #[inline]
+    fn push_word(&mut self, word: u64, hasher: &mut XxHash64) {
+        // the chunk iterator reads bytes in native order
+        let word = word.to_le();
+        if self.nbits == 0 {
+            self.buf.extend_from_slice(&word.to_le_bytes());
+        } else {
+            // the pending bits go first, so the top nbits bits of the word don't fit
+            let low = (self.acc as u64) | (word << self.nbits);
+            self.buf.extend_from_slice(&low.to_le_bytes());
+            self.acc = (word >> (64 - self.nbits)) as u8;
+        }
+        self.flush_if_full(hasher);
+    }
+
+    // Appends the low `n` bits of `bits`, n < 64. Any higher bits are ignored.
+    fn push_bits(&mut self, mut bits: u64, mut n: usize, hasher: &mut XxHash64) {
+        while n > 0 {
+            let take = n.min(8 - self.nbits as usize);
+            self.acc |= ((bits & ((1u64 << take) - 1)) as u8) << self.nbits;
+            self.nbits += take as u32;
+            bits >>= take;
+            n -= take;
+            if self.nbits == 8 {
+                self.buf.push(self.acc);
+                self.acc = 0;
+                self.nbits = 0;
+                self.flush_if_full(hasher);
             }
         }
     }
 
-    // Appends every bit of a bitmap. When both the packer and the bitmap are
-    // byte aligned the whole bytes are hashed as they are, which is much
-    // faster than going bit by bit.
-    fn push_bitmap(&mut self, bitmap: &Bitmap, hasher: &mut XxHash64) {
-        let (bytes, offset, len) = bitmap.as_slice();
-        if self.nbits == 0 && offset == 0 {
-            let whole_bytes = len / 8;
-            hasher.write(&self.buf);
-            self.buf.clear();
-            hasher.write(&bytes[..whole_bytes]);
-            for i in (whole_bytes * 8)..len {
-                self.push((bytes[i / 8] >> (i % 8)) & 1 == 1, hasher);
-            }
-        } else {
-            for bit in bitmap.iter() {
-                self.push(bit, hasher);
-            }
+    // Appends `n` copies of a bit.
+    fn push_run(&mut self, bit: bool, n: usize, hasher: &mut XxHash64) {
+        let word = if bit { u64::MAX } else { 0 };
+        for _ in 0..n / 64 {
+            self.push_word(word, hasher);
+        }
+        let rest = n % 64;
+        if rest > 0 {
+            self.push_bits(if bit { (1u64 << rest) - 1 } else { 0 }, rest, hasher);
+        }
+    }
+
+    // Appends every bit of a bitmap, or of a bitmap anded with a second one.
+    fn push_bitmap(&mut self, bitmap: &Bitmap, and: Option<&Bitmap>, hasher: &mut XxHash64) {
+        match and {
+            None => {
+                let (bytes, offset, len) = bitmap.as_slice();
+                if self.nbits == 0 && offset == 0 {
+                    // everything is byte aligned, so hash the bytes where they are
+                    let whole_bytes = len / 8;
+                    hasher.write(&self.buf);
+                    self.buf.clear();
+                    hasher.write(&bytes[..whole_bytes]);
+                    let rest = len % 8;
+                    if rest > 0 {
+                        self.push_bits(bytes[whole_bytes] as u64, rest, hasher);
+                    }
+                    return;
+                }
+                let mut words = bitmap.chunks::<u64>();
+                for word in words.by_ref() {
+                    self.push_word(word, hasher);
+                }
+                self.push_bits(words.remainder().to_le(), words.remainder_len(), hasher);
+            },
+            Some(and) => {
+                let mut words = bitmap.chunks::<u64>();
+                let mut and_words = and.chunks::<u64>();
+                for (word, and_word) in words.by_ref().zip(and_words.by_ref()) {
+                    self.push_word(word & and_word, hasher);
+                }
+                let rest = words.remainder() & and_words.remainder();
+                self.push_bits(rest.to_le(), words.remainder_len(), hasher);
+            },
         }
     }
 
@@ -109,12 +166,8 @@ fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[Chunk
     let mut packer = BitPacker::new();
     for (len, validity) in chunks {
         match validity {
-            Some(validity) => packer.push_bitmap(validity, hasher),
-            None => {
-                for _ in 0..*len {
-                    packer.push(true, hasher);
-                }
-            },
+            Some(validity) => packer.push_bitmap(validity, None, hasher),
+            None => packer.push_run(true, *len, hasher),
         }
     }
     packer.finish(hasher);
@@ -228,18 +281,8 @@ fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
     let chunks: Vec<_> = cb.downcast_iter().collect();
     let mut packer = BitPacker::new();
     for arr in &chunks {
-        match arr.validity() {
-            None => {
-                for val in arr.values().iter() {
-                    packer.push(val, &mut hasher);
-                }
-            },
-            Some(validity) => {
-                for (val, valid) in arr.values().iter().zip(validity.iter()) {
-                    packer.push(val && valid, &mut hasher);
-                }
-            },
-        }
+        // a null is written as false
+        packer.push_bitmap(arr.values(), arr.validity(), &mut hasher);
     }
     packer.finish(&mut hasher);
 
