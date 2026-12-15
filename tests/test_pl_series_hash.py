@@ -846,6 +846,32 @@ def test_hash_long_chunks_same_as_whole(dtype):
     assert hash_series(chunked) == hash_series(whole)
 
 
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Datetime("us"), INT128], ids=str)
+@pytest.mark.parametrize("length", [1, 63, 64, 65, 2048, 40_000])
+def test_hash_null_mask_with_no_nulls_same_as_no_mask(dtype, length):
+    # a slice keeps the null mask of the series it was cut from, even when it
+    # leaves all of the nulls behind
+    vals = [i % 100 for i in range(length)]
+    with_mask = pl.Series([None] + vals, dtype=dtype).slice(1)
+    no_mask = pl.Series(vals, dtype=dtype)
+    assert with_mask.null_count() == 0
+    assert hash_series(with_mask) == hash_series(no_mask)
+
+
+def test_hash_chunks_with_nulls_between_chunks_without():
+    # chunks with no mask, a mask with nulls and a mask with none, each longer
+    # than a 16KB batch of int64s
+    vals = [i % 1000 for i in range(3000)]
+    no_mask = pl.Series(vals, dtype=pl.Int64)
+    nulls = pl.Series([None if i % 7 == 0 else v for i, v in enumerate(vals)], dtype=pl.Int64)
+    mask_no_nulls = pl.Series([None] + vals, dtype=pl.Int64).slice(1)
+    chunked = pl.concat([no_mask, nulls, mask_no_nulls, nulls, no_mask], rechunk=False)
+    whole = pl.Series(chunked.to_list(), dtype=pl.Int64)
+    assert chunked.n_chunks() == 5
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == hash_series(whole)
+
+
 def test_hash_chunk_boundary_moves_nothing():
     # the same 20 values split at every possible place
     vals = [None if i % 3 == 0 else i for i in range(20)]

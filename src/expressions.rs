@@ -1,4 +1,5 @@
 #![allow(clippy::unused_unit)]
+use std::borrow::Cow;
 use std::hash::Hasher;
 
 use polars::prelude::*;
@@ -175,6 +176,25 @@ fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[Chunk
     packer.finish(hasher);
 }
 
+// The values as the bytes that are hashed, which are little endian. On a little
+// endian machine that is the memory the values are already in.
+fn le_bytes<N: NativeType>(values: &[N]) -> Cow<'_, [u8]> {
+    if cfg!(target_endian = "little") {
+        Cow::Borrowed(bytemuck::cast_slice(values))
+    } else {
+        let mut bytes = Vec::with_capacity(std::mem::size_of_val(values));
+        for val in values {
+            bytes.extend_from_slice(val.to_le_bytes().as_ref());
+        }
+        Cow::Owned(bytes)
+    }
+}
+
+// The validity mask of a chunk, if any of the chunk is null.
+fn chunk_nulls<N: NativeType>(arr: &PrimitiveArray<N>) -> Option<&Bitmap> {
+    arr.validity().filter(|validity| validity.unset_bits() > 0)
+}
+
 fn hash_primitive<N: NativeType>(
     type_id: u8,
     // written after the type id, for what the values mean beyond their dtype
@@ -190,22 +210,21 @@ fn hash_primitive<N: NativeType>(
     hasher.write(extra);
     hasher.write(&(len as u64).to_le_bytes());
 
-    // no bigger than the longest chunk needs: arrays hash one short series per
-    // row, and zeroing a whole batch for each of them costs more than the hash
-    let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
+    // Only a chunk with nulls is copied, to write 0 over them. The buffer is
+    // no bigger than the longest of those needs: arrays hash one short series
+    // per row, and zeroing a whole batch for each of them costs more than the
+    // hash
+    let longest_chunk = chunks
+        .iter()
+        .filter(|arr| chunk_nulls(arr).is_some())
+        .map(|arr| arr.len())
+        .max()
+        .unwrap_or(0);
     let mut buf = vec![0u8; per_batch.min(longest_chunk) * width];
     for arr in chunks {
         let values = arr.values().as_slice();
-        match arr.validity() {
-            None => {
-                for batch in values.chunks(per_batch) {
-                    let out = &mut buf[..std::mem::size_of_val(batch)];
-                    for (dst, val) in out.chunks_exact_mut(width).zip(batch) {
-                        dst.copy_from_slice(val.to_le_bytes().as_ref());
-                    }
-                    hasher.write(out);
-                }
-            },
+        match chunk_nulls(arr) {
+            None => hasher.write(&le_bytes(values)),
             Some(validity) => {
                 let mut is_valid = validity.iter();
                 for batch in values.chunks(per_batch) {
