@@ -17,6 +17,16 @@ requires_int128 = pytest.mark.skipif(
 )
 INT128 = pytest.param(getattr(pl, "Int128", None), id="Int128", marks=requires_int128)
 
+# older polars versions have no UInt128 or Float16
+requires_uint128 = pytest.mark.skipif(
+    not hasattr(pl, "UInt128"), reason="this polars has no UInt128"
+)
+UINT128 = pytest.param(getattr(pl, "UInt128", None), id="UInt128", marks=requires_uint128)
+requires_float16 = pytest.mark.skipif(
+    not hasattr(pl, "Float16"), reason="this polars has no Float16"
+)
+FLOAT16 = pytest.param(getattr(pl, "Float16", None), id="Float16", marks=requires_float16)
+
 
 U64_5_3_20_HASH = 3916866820294260261
 
@@ -206,6 +216,41 @@ def test_hash_categorical_many_distinct_categories():
     assert 13502220843765045226 == hash_series(many.slice(12345, 5000))
 
 
+# A categorical or enum with more than one chunk, which is what concat, append and
+# reading a file in more than one piece give
+def test_hash_categorical_chunks_same_as_whole():
+    many = pl.Series([f"cat_{i % 70000}" for i in range(300_000)], dtype=pl.Categorical)
+    parts = [many.slice(0, 1000), many.slice(1000, 777), many.slice(1777, 100)]
+    chunked = pl.concat(parts, rechunk=False)
+    assert chunked.n_chunks() == 3
+    assert 14855303531791311577 == hash_series(many.slice(0, 1877))
+    assert 14855303531791311577 == hash_series(chunked)
+
+
+def test_hash_categorical_chunks_with_nulls_same_as_whole():
+    parts = [
+        pl.Series(["a", "b"], dtype=pl.Categorical),
+        pl.Series(["b", None, "c"], dtype=pl.Categorical),
+        pl.Series(["a_much_longer_category_value", "a"], dtype=pl.Categorical),
+    ]
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == len(parts)
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == hash_series(whole)
+
+
+def test_hash_enum_chunks_same_as_whole():
+    dtype = pl.Enum(["a", "b", "c"])
+    parts = [pl.Series(["a", "b"], dtype=dtype), pl.Series(["c", None, "a"], dtype=dtype)]
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == len(parts)
+    assert whole.n_chunks() == 1
+    assert 2241831813985602618 == hash_series(whole)
+    assert 2241831813985602618 == hash_series(chunked)
+
+
 def test_namespaced_function():
     """
       Verify that pl.all() works for this
@@ -266,6 +311,34 @@ def test_hash_i128_beyond_64_bits():
 @requires_int128
 def test_hash_i128_nulls():
     assert 10042786628918108452 == hash_sequence([5, 3, None, 20], dtype=pl.Int128)
+
+
+@requires_uint128
+def test_hash_u128():
+    result = hash_sequence([5, 8, 20], dtype=pl.UInt128)
+    assert 11829326178010095491 == result
+    # the same values as a UInt64 or an Int128 give a different hash
+    assert UINT64_5_8_20_HASH != result
+    assert INT128_5_8_20_HASH != result
+
+
+@requires_uint128
+def test_hash_u128_beyond_64_bits():
+    # all 16 bytes of a value are hashed, up to the largest one
+    assert 2608904288477575478 == hash_sequence([2**100, 2**128 - 1, 0], dtype=pl.UInt128)
+
+
+@requires_uint128
+def test_hash_u128_nulls():
+    assert 15404566519536815799 == hash_sequence([5, None, 20], dtype=pl.UInt128)
+
+
+@requires_float16
+def test_hash_f16():
+    assert 17734793732424293640 == hash_sequence([1.5, 2.5, -3.25], dtype=pl.Float16)
+    assert 3549261431497729482 == hash_sequence([1.5, None, -3.25], dtype=pl.Float16)
+    # the same values as a Float32 give a different hash
+    assert 17734793732424293640 != hash_sequence([1.5, 2.5, -3.25], dtype=pl.Float32)
 
 
 # a decimal is stored as an integer scaled by 10 ** scale. 1.50, 2.25 and -3.00
@@ -801,6 +874,8 @@ def test_hash_chunks_with_and_without_nulls_i64():
         pl.Date,
         pl.Datetime("us"),
         INT128,
+        UINT128,
+        FLOAT16,
         pl.Decimal(20, 2),
     ],
     ids=str,
@@ -879,6 +954,8 @@ def test_hash_long_chunks_with_and_without_nulls_bool():
         pl.Date,
         pl.Datetime("us"),
         INT128,
+        UINT128,
+        FLOAT16,
         pl.Decimal(20, 2),
     ],
     ids=str,
@@ -906,7 +983,7 @@ def test_hash_chunk_boundary_moves_nothing():
         assert hash_series(two_chunks) == expected
 
 
-@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean, INT128])
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean, INT128, UINT128, FLOAT16])
 @pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9, 64, 67])
 @pytest.mark.parametrize("length", [1, 7, 8, 9, 60, 63, 64, 65, 129, 200])
 def test_hash_sliced_series_same_as_fresh(dtype, offset, length):
