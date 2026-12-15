@@ -893,6 +893,23 @@ def test_hash_ignores_values_under_nulls():
     assert hash_series(dirty_f) == F64_NULL_AT_1
 
 
+def can_scatter_int128() -> bool:
+    if not hasattr(pl, "Int128"):
+        return False
+    try:
+        pl.Series([1], dtype=pl.Int128).scatter([0], None)
+    except pl.exceptions.ComputeError:
+        return False
+    return True
+
+
+# polars 1.31 has Int128 but can't scatter into a series of it
+INT128_SCATTER = pytest.param(
+    getattr(pl, "Int128", None),
+    id="Int128",
+    marks=pytest.mark.skipif(not can_scatter_int128(), reason="this polars can't scatter into Int128"),
+)
+
 # is the element at i null
 NULL_PATTERNS = {
     "every other word null": lambda i: (i // 64) % 2 == 1,
@@ -942,7 +959,9 @@ def test_hash_null_patterns(dtype, length, pattern):
 @pytest.mark.parametrize("pattern", NULL_PATTERNS)
 @pytest.mark.parametrize("length", [63, 64, 65, 200, 2118])
 @pytest.mark.parametrize(
-    "dtype", [pl.Int8, pl.UInt16, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Datetime("us"), INT128], ids=str
+    "dtype",
+    [pl.Int8, pl.UInt16, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Datetime("us"), INT128_SCATTER],
+    ids=str,
 )
 def test_hash_null_patterns_ignore_values_under_nulls(dtype, length, pattern):
     # scatter leaves the old value underneath a null
