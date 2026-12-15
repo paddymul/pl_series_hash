@@ -23,6 +23,32 @@ def hash_xx(expr: IntoExprColumn) -> pl.Expr:
         returns_scalar=True
     )
 
+
+# engine="in-memory" and the engine affinity setting both arrived in polars 1.25.
+# Before that collect() used the in-memory engine unless it was asked to stream.
+_CAN_CHOOSE_ENGINE = hasattr(pl.Config, "set_engine_affinity")
+
+
+def hash_frame(df: pl.DataFrame | pl.LazyFrame) -> dict[str, int]:
+    """The hash of every column of a frame, by column name.
+
+    The columns are hashed on the in-memory engine, which works on them in
+    parallel. The streaming engine hashes them one after another, and it is
+    what ``LazyFrame.collect()`` uses unless told otherwise in polars 2.
+    """
+    query = df.lazy().select(hash_xx(pl.all()))
+    if _CAN_CHOOSE_ENGINE:
+        # polars 1.x lets a streaming engine affinity override the engine
+        # asked for here, so the affinity is set as well while this runs
+        with pl.Config() as cfg:
+            cfg.set_engine_affinity("in-memory")
+            hashes = query.collect(engine="in-memory")
+    else:
+        hashes = query.collect()
+    if hashes.width == 0:
+        return {}
+    return hashes.row(0, named=True)
+
 @pl.api.register_expr_namespace("pl_series_hash")
 class SeriesHash:
     def __init__(self, expr: pl.Expr):
