@@ -1,6 +1,6 @@
 import polars as pl
-from pl_series_hash import pig_latinnify
 
+from pl_series_hash import pig_latinnify
 
 df = pl.DataFrame(
     {
