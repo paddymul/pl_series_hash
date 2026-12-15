@@ -226,16 +226,18 @@ fn hash_primitive<N: NativeType>(
         match chunk_nulls(arr) {
             None => hasher.write(&le_bytes(values)),
             Some(validity) => {
-                let mut is_valid = validity.iter();
+                // The mask is read 64 elements at a time. A batch is a whole
+                // number of words, so only the last word of a chunk is short,
+                // and that one is the remainder.
+                let mut words = validity.chunks::<u64>();
                 for batch in values.chunks(per_batch) {
                     let out = &mut buf[..std::mem::size_of_val(batch)];
-                    for ((dst, val), valid) in out
-                        .chunks_exact_mut(width)
-                        .zip(batch)
-                        .zip(is_valid.by_ref())
-                    {
-                        let val = if valid { *val } else { N::default() };
-                        dst.copy_from_slice(val.to_le_bytes().as_ref());
+                    for (dst, vals) in out.chunks_mut(64 * width).zip(batch.chunks(64)) {
+                        let word = match vals.len() {
+                            64 => words.next().unwrap(),
+                            _ => words.remainder(),
+                        };
+                        write_zeroing_nulls(dst, vals, word.to_le());
                     }
                     hasher.write(out);
                 }
@@ -246,6 +248,41 @@ fn hash_primitive<N: NativeType>(
     let validity: Vec<ChunkValidity> = chunks.iter().map(|a| (a.len(), a.validity())).collect();
     write_validity_mask(&mut hasher, null_count, &validity);
     hasher.finish()
+}
+
+// Writes up to 64 values, little endian, with 0 in place of the nulls. Bit i of
+// the word is set when value i is not null. Whichever there are fewer of is
+// handled one at a time: the nulls are zeroed after a straight copy of all of
+// the values, or the values that aren't null are copied into zeros. Either way
+// the per element work is a loop over the set bits of a word, not a branch on
+// every element.
+#[inline]
+fn write_zeroing_nulls<N: NativeType>(dst: &mut [u8], vals: &[N], word: u64) {
+    let width = std::mem::size_of::<N>();
+    let in_use = if vals.len() < 64 {
+        (1u64 << vals.len()) - 1
+    } else {
+        u64::MAX
+    };
+    let mut nulls = !word & in_use;
+    if nulls.count_ones() as usize * 2 <= vals.len() {
+        for (out, val) in dst.chunks_exact_mut(width).zip(vals) {
+            out.copy_from_slice(val.to_le_bytes().as_ref());
+        }
+        while nulls != 0 {
+            let i = nulls.trailing_zeros() as usize;
+            dst[i * width..(i + 1) * width].fill(0);
+            nulls &= nulls - 1;
+        }
+    } else {
+        dst.fill(0);
+        let mut valid = word & in_use;
+        while valid != 0 {
+            let i = valid.trailing_zeros() as usize;
+            dst[i * width..(i + 1) * width].copy_from_slice(vals[i].to_le_bytes().as_ref());
+            valid &= valid - 1;
+        }
+    }
 }
 
 macro_rules! hash_func {

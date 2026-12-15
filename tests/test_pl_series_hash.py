@@ -919,6 +919,70 @@ def test_hash_ignores_values_under_nulls():
     assert hash_series(dirty_f) == F64_NULL_AT_1
 
 
+# is the element at i null
+NULL_PATTERNS = {
+    "every other word null": lambda i: (i // 64) % 2 == 1,
+    "one null in every word": lambda i: i % 64 == 17,
+    "one value in every word": lambda i: i % 64 != 17,
+    "one in three null": lambda i: i % 3 == 0,
+    "two in three null": lambda i: i % 3 != 0,
+}
+
+NULL_PATTERN_HASHES = {
+    ("Int8", 200, "every other word null"): 8353087751818440679,
+    ("Int8", 200, "one null in every word"): 43448406573150659,
+    ("Int8", 200, "one value in every word"): 775722514018682307,
+    ("Int8", 200, "one in three null"): 2563714747039761724,
+    ("Int8", 200, "two in three null"): 13664418111494243000,
+    ("Int8", 2118, "every other word null"): 15099295693852945765,
+    ("Int8", 2118, "one null in every word"): 3995842019772648589,
+    ("Int8", 2118, "one value in every word"): 11053700670229728124,
+    ("Int8", 2118, "one in three null"): 15663908586020570681,
+    ("Int8", 2118, "two in three null"): 3392194668828792820,
+    ("Int64", 200, "every other word null"): 7532977543142736324,
+    ("Int64", 200, "one null in every word"): 17702950931266658262,
+    ("Int64", 200, "one value in every word"): 3948640763049006087,
+    ("Int64", 200, "one in three null"): 9115009675077188122,
+    ("Int64", 200, "two in three null"): 1816143020527173260,
+    ("Int64", 2118, "every other word null"): 7016292547164672934,
+    ("Int64", 2118, "one null in every word"): 3734768267270731102,
+    ("Int64", 2118, "one value in every word"): 14565859495370403245,
+    ("Int64", 2118, "one in three null"): 520711909648829756,
+    ("Int64", 2118, "two in three null"): 179683457115428667,
+}
+
+
+@pytest.mark.parametrize("pattern", NULL_PATTERNS)
+@pytest.mark.parametrize("length", [200, 2118])
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64], ids=str)
+def test_hash_null_patterns(dtype, length, pattern):
+    # The null mask is read 64 elements at a time. 200 elements is three words
+    # and a tail of 8, 2118 is a 16KB batch of int64s, a word and a tail of 6.
+    # The patterns have words that are all null, all valid, mostly null and
+    # mostly valid
+    is_null = NULL_PATTERNS[pattern]
+    ser = pl.Series([None if is_null(i) else i % 100 + 1 for i in range(length)], dtype=dtype)
+    assert hash_series(ser) == NULL_PATTERN_HASHES[(str(dtype), length, pattern)]
+
+
+@pytest.mark.parametrize("pattern", NULL_PATTERNS)
+@pytest.mark.parametrize("length", [63, 64, 65, 200, 2118])
+@pytest.mark.parametrize(
+    "dtype", [pl.Int8, pl.UInt16, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Datetime("us"), INT128], ids=str
+)
+def test_hash_null_patterns_ignore_values_under_nulls(dtype, length, pattern):
+    # scatter leaves the old value underneath a null
+    is_null = NULL_PATTERNS[pattern]
+    vals = [i % 100 + 1 for i in range(length)]
+    nulls = [i for i in range(length) if is_null(i)]
+    clean = pl.Series([None if is_null(i) else v for i, v in enumerate(vals)], dtype=dtype)
+    dirty = pl.Series(vals, dtype=dtype).scatter(nulls, None)
+    assert dirty.null_count() == len(nulls)
+    assert hash_series(dirty) == hash_series(clean)
+    # 3 bits into the mask
+    assert hash_series(dirty.slice(3)) == hash_series(pl.Series(clean.to_list()[3:], dtype=dtype))
+
+
 BOOL_LONG_NULLS = 14390724850408939813
 
 
