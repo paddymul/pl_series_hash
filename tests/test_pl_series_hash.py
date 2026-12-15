@@ -161,6 +161,51 @@ def test_categorical():
     assert enum_result != hash_sequence(vals)
 
 
+# The ids of an enum's categories are 8, 16 or 32 bits wide depending on how many
+# categories there are
+@pytest.mark.parametrize(
+    "n,expected",
+    [
+        (3, 11236962963743435928),
+        (200, 4943491198383076224),
+        (300, 5399666445031955943),
+        (70000, 4820235532335552696),
+    ],
+    ids=["3_categories", "200_categories", "300_categories", "70000_categories"],
+)
+def test_hash_enum_category_id_widths(n, expected):
+    cats = [f"v{i}" for i in range(n)]
+    vals = [cats[(i * 7) % n] for i in range(1000)] + [None]
+    assert expected == hash_series(pl.Series(vals, dtype=pl.Enum(cats)))
+
+
+def test_hash_categorical_long_and_unicode_values():
+    long_vals = [f"a_rather_long_category_value_number_{i}" for i in range(500)] * 4
+    assert 14990637199507996932 == hash_series(pl.Series(long_vals, dtype=pl.Categorical))
+
+    unicode_vals = ["héllo", "日本語のテキスト値", "😀" * 5, "héllo"]
+    assert 14719459575297887609 == hash_sequence(unicode_vals, dtype=pl.Categorical)
+
+
+def test_hash_categorical_ids_far_apart():
+    # the ids of a categorical are positions in a mapping that other series add to,
+    # so after these there are 100000 ids between the start and the ones below
+    others = pl.Series([f"junk_{i}" for i in range(100_000)], dtype=pl.Categorical)
+    assert len(others) == 100_000
+
+    late = hash_sequence(["late_a", "late_b", "late_a"], dtype=pl.Categorical)
+    assert 6426490160764265871 == late
+    # an enum of the same strings is hashed the same
+    late_enum = pl.Series(["late_a", "late_b", "late_a"], dtype=pl.Enum(["late_a", "late_b"]))
+    assert late == hash_series(late_enum)
+
+
+def test_hash_categorical_many_distinct_categories():
+    many = pl.Series([f"cat_{i % 70000}" for i in range(300_000)], dtype=pl.Categorical)
+    assert 10198238915733579695 == hash_series(many)
+    assert 13502220843765045226 == hash_series(many.slice(12345, 5000))
+
+
 def test_namespaced_function():
     """
       Verify that pl.all() works for this
