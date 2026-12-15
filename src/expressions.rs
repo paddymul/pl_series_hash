@@ -122,6 +122,8 @@ fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[Chunk
 
 fn hash_primitive<N: NativeType>(
     type_id: u8,
+    // written after the type id, for what the values mean beyond their dtype
+    extra: &[u8],
     len: usize,
     null_count: usize,
     chunks: &[&PrimitiveArray<N>],
@@ -130,6 +132,7 @@ fn hash_primitive<N: NativeType>(
     let per_batch = BATCH_SIZE / width;
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(type_id));
+    hasher.write(extra);
     hasher.write(&(len as u64).to_le_bytes());
 
     // no bigger than the longest chunk needs: arrays hash one short series per
@@ -175,7 +178,7 @@ macro_rules! hash_func {
     ($a:ident, $b:ty, $type_num:expr) => {
         fn $a(cb: &$b) -> u64 {
             let chunks: Vec<_> = cb.downcast_iter().collect();
-            hash_primitive($type_num, cb.len(), cb.null_count(), &chunks)
+            hash_primitive($type_num, &[], cb.len(), cb.null_count(), &chunks)
         }
     };
 }
@@ -190,10 +193,45 @@ hash_func!(hash_u16_chunked, UInt16Chunked, 7);
 hash_func!(hash_u8_chunked, UInt8Chunked, 8);
 hash_func!(hash_f64_chunked, Float64Chunked, 9);
 hash_func!(hash_f32_chunked, Float32Chunked, 10);
-hash_func!(hash_datetime_chunked, DatetimeChunked, 13);
-hash_func!(hash_duration_chunked, DurationChunked, 14);
 hash_func!(hash_time_chunked, TimeChunked, 15);
 hash_func!(hash_date_chunked, DateChunked, 16);
+
+// The same integers are a different length of time in each unit. Written out
+// here so the byte doesn't depend on how polars numbers the enum.
+fn time_unit_byte(unit: TimeUnit) -> u8 {
+    match unit {
+        TimeUnit::Nanoseconds => 0,
+        TimeUnit::Microseconds => 1,
+        TimeUnit::Milliseconds => 2,
+    }
+}
+
+fn hash_duration_chunked(cb: &DurationChunked) -> u64 {
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    hash_primitive(
+        14,
+        &[time_unit_byte(cb.time_unit())],
+        cb.len(),
+        cb.null_count(),
+        &chunks,
+    )
+}
+
+// The time unit, then 0 for no time zone or 1, the length of the zone as a u64
+// and the zone. The same integers are a different instant in each zone.
+fn hash_datetime_chunked(cb: &DatetimeChunked) -> u64 {
+    let mut extra = vec![time_unit_byte(cb.time_unit())];
+    match cb.time_zone().as_ref() {
+        None => extra.push(0),
+        Some(zone) => {
+            extra.push(1);
+            extra.extend_from_slice(&(zone.len() as u64).to_le_bytes());
+            extra.extend_from_slice(zone.as_bytes());
+        },
+    }
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    hash_primitive(13, &extra, cb.len(), cb.null_count(), &chunks)
+}
 //  #[cfg(feature = "dtype-decimal")]
 // hash_func!(hash_decimal_chunked, &DecimalChunked, 17);
 
@@ -271,8 +309,18 @@ fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
     hasher.write(&hardcode_bytes(19));
     let mut count: u64 = 0;
     let num_columns = cb.len();
+    // get_as_series gives the stored integers of a temporal type, which would
+    // hash like an integer array and lose the unit and the time zone
+    let inner = cb.inner_dtype();
+    let restore_dtype = matches!(
+        inner,
+        DataType::Date | DataType::Datetime(_, _) | DataType::Duration(_) | DataType::Time
+    );
     for i in 0..num_columns {
-        let ser = cb.get_as_series(i)?;
+        let mut ser = cb.get_as_series(i)?;
+        if restore_dtype {
+            ser = ser.cast(inner).ok()?;
+        }
         let maybe_hash = hash_single_series(&ser);
         count += 1;
         match maybe_hash {
