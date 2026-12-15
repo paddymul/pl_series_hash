@@ -2,6 +2,9 @@
 use std::hash::Hasher;
 
 use polars::prelude::*;
+use polars_arrow::array::PrimitiveArray;
+use polars_arrow::bitmap::Bitmap;
+use polars_arrow::types::NativeType;
 use pyo3_polars::derive::polars_expr;
 use twox_hash::XxHash64;
 
@@ -21,71 +24,176 @@ const NAN_SEPERATOR: &[u8; 2] = &129u16.to_le_bytes();
 // separately.
 const BATCH_SIZE: usize = 16 * 1024;
 
+// Numeric, temporal and boolean columns hash as two streams, all of the values
+// and then the null mask, rather than interleaving a value and a position for
+// every element:
+//
+//   type id (1 byte)
+//   length (u64, little endian)
+//   every value, little endian, with 0 in place of nulls (bools are bit packed)
+//   0x00 if there are no nulls, otherwise 0x01 followed by the validity mask,
+//   one bit per element, set when the element is not null, bit packed
+//
+// Nulls are written as 0 so the (undefined) bytes underneath a null can't
+// change the hash. The mask is bit packed across chunk boundaries, so the hash
+// doesn't depend on how the series is chunked.
+
+// Packs bits, least significant bit first, and hashes them in batches.
+struct BitPacker {
+    buf: Vec<u8>,
+    acc: u8,
+    nbits: u8,
+}
+
+impl BitPacker {
+    fn new() -> Self {
+        BitPacker {
+            buf: Vec::with_capacity(BATCH_SIZE),
+            acc: 0,
+            nbits: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, bit: bool, hasher: &mut XxHash64) {
+        self.acc |= (bit as u8) << self.nbits;
+        self.nbits += 1;
+        if self.nbits == 8 {
+            self.buf.push(self.acc);
+            self.acc = 0;
+            self.nbits = 0;
+            if self.buf.len() >= BATCH_SIZE {
+                hasher.write(&self.buf);
+                self.buf.clear();
+            }
+        }
+    }
+
+    // Appends every bit of a bitmap. When both the packer and the bitmap are
+    // byte aligned the whole bytes are hashed as they are, which is much
+    // faster than going bit by bit.
+    fn push_bitmap(&mut self, bitmap: &Bitmap, hasher: &mut XxHash64) {
+        let (bytes, offset, len) = bitmap.as_slice();
+        if self.nbits == 0 && offset == 0 {
+            let whole_bytes = len / 8;
+            hasher.write(&self.buf);
+            self.buf.clear();
+            hasher.write(&bytes[..whole_bytes]);
+            for i in (whole_bytes * 8)..len {
+                self.push((bytes[i / 8] >> (i % 8)) & 1 == 1, hasher);
+            }
+        } else {
+            for bit in bitmap.iter() {
+                self.push(bit, hasher);
+            }
+        }
+    }
+
+    // writes out everything, padding the last byte with zeros
+    fn finish(mut self, hasher: &mut XxHash64) {
+        if self.nbits > 0 {
+            self.buf.push(self.acc);
+        }
+        hasher.write(&self.buf);
+    }
+}
+
+type ChunkValidity<'a> = (usize, Option<&'a Bitmap>);
+
+fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[ChunkValidity]) {
+    if null_count == 0 {
+        hasher.write(&[0u8]);
+        return;
+    }
+    hasher.write(&[1u8]);
+    let mut packer = BitPacker::new();
+    for (len, validity) in chunks {
+        match validity {
+            Some(validity) => packer.push_bitmap(validity, hasher),
+            None => {
+                for _ in 0..*len {
+                    packer.push(true, hasher);
+                }
+            },
+        }
+    }
+    packer.finish(hasher);
+}
+
+fn hash_primitive<N: NativeType>(
+    type_id: u8,
+    len: usize,
+    null_count: usize,
+    chunks: &[&PrimitiveArray<N>],
+) -> u64 {
+    let width = std::mem::size_of::<N>();
+    let per_batch = BATCH_SIZE / width;
+    let mut hasher = XxHash64::with_seed(SEED);
+    hasher.write(&hardcode_bytes(type_id));
+    hasher.write(&(len as u64).to_le_bytes());
+
+    // no bigger than the longest chunk needs: arrays hash one short series per
+    // row, and zeroing a whole batch for each of them costs more than the hash
+    let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
+    let mut buf = vec![0u8; per_batch.min(longest_chunk) * width];
+    for arr in chunks {
+        let values = arr.values().as_slice();
+        match arr.validity() {
+            None => {
+                for batch in values.chunks(per_batch) {
+                    let out = &mut buf[..std::mem::size_of_val(batch)];
+                    for (dst, val) in out.chunks_exact_mut(width).zip(batch) {
+                        dst.copy_from_slice(val.to_le_bytes().as_ref());
+                    }
+                    hasher.write(out);
+                }
+            },
+            Some(validity) => {
+                let mut is_valid = validity.iter();
+                for batch in values.chunks(per_batch) {
+                    let out = &mut buf[..std::mem::size_of_val(batch)];
+                    for ((dst, val), valid) in out
+                        .chunks_exact_mut(width)
+                        .zip(batch)
+                        .zip(is_valid.by_ref())
+                    {
+                        let val = if valid { *val } else { N::default() };
+                        dst.copy_from_slice(val.to_le_bytes().as_ref());
+                    }
+                    hasher.write(out);
+                }
+            },
+        }
+    }
+
+    let validity: Vec<ChunkValidity> = chunks.iter().map(|a| (a.len(), a.validity())).collect();
+    write_validity_mask(&mut hasher, null_count, &validity);
+    hasher.finish()
+}
+
 macro_rules! hash_func {
     ($a:ident, $b:ty, $type_num:expr) => {
-        fn $a(cb: $b) -> u64 {
-            let mut hasher = XxHash64::with_seed(SEED);
-            hasher.write(&hardcode_bytes($type_num));
-            let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 16);
-            let mut count: u64 = 0;
-            for val in cb.iter() {
-                count += 1;
-                match val {
-                    Some(val) => buf.extend_from_slice(&val.to_le_bytes()),
-                    _ => buf.extend_from_slice(NAN_SEPERATOR),
-                }
-                buf.extend_from_slice(&count.to_le_bytes());
-                if buf.len() >= BATCH_SIZE {
-                    hasher.write(&buf);
-                    buf.clear();
-                }
-            }
-            hasher.write(&buf);
-            hasher.finish()
+        fn $a(cb: &$b) -> u64 {
+            let chunks: Vec<_> = cb.downcast_iter().collect();
+            hash_primitive($type_num, cb.len(), cb.null_count(), &chunks)
         }
     };
 }
 
-// non macro implementation for reference
-// it's of course easier to reason about this in a non macro context
-
-// check macro expansion with
-// cargo rustc --profile=check -- -Zunpretty=expanded
-// fn hash_i64_chunked(cb: &Int64Chunked) -> u64 {
-//     let mut hasher = XxHash64::with_seed(SEED);
-//     hasher.write(&hardcode_bytes(1));
-//     let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 16);
-//     let mut count: u64 = 0;
-//     for val in cb.iter() {
-//         count += 1;
-//         match val {
-//             Some(val) => buf.extend_from_slice(&val.to_le_bytes()),
-//             _ => buf.extend_from_slice(NAN_SEPERATOR),
-//         }
-//         buf.extend_from_slice(&count.to_le_bytes());
-//         if buf.len() >= BATCH_SIZE {
-//             hasher.write(&buf);
-//             buf.clear();
-//         }
-//     }
-//     hasher.write(&buf);
-//     hasher.finish()
-// }
-
-hash_func!(hash_i64_chunked, &Int64Chunked, 1);
-hash_func!(hash_i32_chunked, &Int32Chunked, 2);
-hash_func!(hash_i16_chunked, &Int16Chunked, 3);
-hash_func!(hash_i8_chunked, &Int8Chunked, 4);
-hash_func!(hash_u64_chunked, &UInt64Chunked, 5);
-hash_func!(hash_u32_chunked, &UInt32Chunked, 6);
-hash_func!(hash_u16_chunked, &UInt16Chunked, 7);
-hash_func!(hash_u8_chunked, &UInt8Chunked, 8);
-hash_func!(hash_f64_chunked, &Float64Chunked, 9);
-hash_func!(hash_f32_chunked, &Float32Chunked, 10);
-hash_func!(hash_datetime_chunked, &DatetimeChunked, 13);
-hash_func!(hash_duration_chunked, &DurationChunked, 14);
-hash_func!(hash_time_chunked, &TimeChunked, 15);
-hash_func!(hash_date_chunked, &DateChunked, 16);
+hash_func!(hash_i64_chunked, Int64Chunked, 1);
+hash_func!(hash_i32_chunked, Int32Chunked, 2);
+hash_func!(hash_i16_chunked, Int16Chunked, 3);
+hash_func!(hash_i8_chunked, Int8Chunked, 4);
+hash_func!(hash_u64_chunked, UInt64Chunked, 5);
+hash_func!(hash_u32_chunked, UInt32Chunked, 6);
+hash_func!(hash_u16_chunked, UInt16Chunked, 7);
+hash_func!(hash_u8_chunked, UInt8Chunked, 8);
+hash_func!(hash_f64_chunked, Float64Chunked, 9);
+hash_func!(hash_f32_chunked, Float32Chunked, 10);
+hash_func!(hash_datetime_chunked, DatetimeChunked, 13);
+hash_func!(hash_duration_chunked, DurationChunked, 14);
+hash_func!(hash_time_chunked, TimeChunked, 15);
+hash_func!(hash_date_chunked, DateChunked, 16);
 //  #[cfg(feature = "dtype-decimal")]
 // hash_func!(hash_decimal_chunked, &DecimalChunked, 17);
 
@@ -115,21 +223,28 @@ fn hash_string_chunked(cb: &StringChunked) -> u64 {
 fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(12));
-    let mut count: u64 = 0;
-    for val in cb.iter() {
-        count += 1;
-        match val {
-            Some(val) => {
-                if val {
-                    hasher.write(&(1u8).to_le_bytes())
-                } else {
-                    hasher.write(&(0u8).to_le_bytes())
+    hasher.write(&(cb.len() as u64).to_le_bytes());
+
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    let mut packer = BitPacker::new();
+    for arr in &chunks {
+        match arr.validity() {
+            None => {
+                for val in arr.values().iter() {
+                    packer.push(val, &mut hasher);
                 }
             },
-            _ => hasher.write(NAN_SEPERATOR)
+            Some(validity) => {
+                for (val, valid) in arr.values().iter().zip(validity.iter()) {
+                    packer.push(val && valid, &mut hasher);
+                }
+            },
         }
-        hasher.write(&count.to_le_bytes());
     }
+    packer.finish(&mut hasher);
+
+    let validity: Vec<ChunkValidity> = chunks.iter().map(|a| (a.len(), a.validity())).collect();
+    write_validity_mask(&mut hasher, cb.null_count(), &validity);
     hasher.finish()
 }
 

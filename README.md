@@ -18,7 +18,7 @@ shape: (1, 1)
 │ ---                 │
 │ u64                 │
 ╞═════════════════════╡
-│ 6142793559755377588 │
+│ 3916866820294260261 │
 └─────────────────────┘
 ```
 
@@ -41,6 +41,12 @@ pip install pl_series_hash
 The same values in a different dtype will result in different different hash values.
 The name of a column or struct part doesn't effect the hash values
 The presence and position of nulls do affect the hash value
+
+## Hash stability
+
+Hash values are stable across chunking and platforms: a series hashes the same however it is chunked. They are not stable across byte stream changes.
+
+0.3.0 changed the byte stream. Numeric, temporal and boolean columns are now hashed as all of the values followed by the null mask (the old stream interleaved each value with its position), so hashes for those dtypes differ from the ones produced by 0.2.x. Struct and Array hashes are built from the hashes of what they contain, so they also differ when they hold numeric, temporal or boolean data. String, categorical and enum hashes are unchanged. Anything cached under an old hash will miss once and then be recomputed.
 
 ## Supported column types
 
@@ -86,16 +92,30 @@ Null  - Currently implemented but I don't know the use case for this
 
 This uses [twox-hash](https://github.com/shepmaster/twox-hash) a very performant hashing library.
 
-For each series I first write out a type identifier.
+For each series I first write out a type identifier (1 byte).
 
-For each element in a series I add the bytes, for strings I also write a `STRING_SEPERATOR` of `128u16` which isn't a valid UTF8 symbol and shouldn't ever appear.
-For NANs/Nulls I write out `NAN_SEPERATOR` - `129u16` also an invalid unicode character.  
+### Numeric, temporal and boolean columns
 
-Next I write out the array position in bytes (u64)
+Next I write out the length of the series (u64).
+
+Then I write out every value, little endian.  Nulls are written as 0, so whatever bytes polars has underneath a null can't change the hash.  Bools are bit packed, 8 to a byte.
+
+Last I write out the nulls.  If there are no nulls this is a single `0` byte.  Otherwise it is a `1` byte followed by the null mask, one bit per element, set when the element is not null, also bit packed.  This is how a null is told apart from a real 0.
+
+Date, Datetime, Duration and Time are hashed as the integers polars stores them as.
+
+### String, categorical and enum columns
+
+For each element I add the bytes of the string, then a `STRING_SEPERATOR` of `128u16` which isn't a valid UTF8 symbol and shouldn't ever appear.
+For Nulls I write out `NAN_SEPERATOR` - `129u16` also an invalid unicode character, in place of the string.
+
+Strings write the number of elements (u64) once at the end.  Categoricals and enums write the array position (u64) after each element that isn't null.
+
+### Structs and arrays
+
+Structs and arrays are hashed recursively.  Each field of a struct, or each row of an array, is hashed as its own series.  Each of those hashes is written out followed by its position (u64).
 
 All of this is then hashed.
-
-Structs and arrays are hashed recursively - a vector of each constituent sub-series is hashed, then that vector is hashed.
 
 ## Dev, build, and packaging instrucitons
 
