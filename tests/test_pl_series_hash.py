@@ -4,6 +4,7 @@ from decimal import Decimal
 import polars as pl
 import pytest
 
+import pl_series_hash
 from pl_series_hash import hash_xx
 
 
@@ -181,6 +182,73 @@ def test_namespaced_function():
     expected_df2 = pl.DataFrame({"u64": [U64_5_3_20_HASH], 'i64':[I64_5_3_20_HASH]})
 
     assert result_2.equals(expected_df2)
+
+
+def frame_of_many_dtypes() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "u64": pl.Series([5, 3, 20], dtype=pl.UInt64),
+            "i64": pl.Series([5, 3, 20], dtype=pl.Int64),
+            "f64": pl.Series([1.5, None, 3.5], dtype=pl.Float64),
+            "bool": pl.Series([True, None, False], dtype=pl.Boolean),
+            "str": pl.Series(["a", None, "a string of more than twelve bytes"], dtype=pl.String),
+            "date": pl.Series([0, 1, None], dtype=pl.Date),
+            "cat": pl.Series(["x", "y", "x"], dtype=pl.Categorical),
+        }
+    )
+
+
+def test_hash_frame():
+    df = frame_of_many_dtypes()
+    hashes = pl_series_hash.hash_frame(df)
+    assert list(hashes) == df.columns
+    assert hashes == {name: hash_series(df[name]) for name in df.columns}
+    assert hashes["u64"] == U64_5_3_20_HASH
+    assert hashes["i64"] == I64_5_3_20_HASH
+    assert all(type(val) is int for val in hashes.values())
+
+
+def test_hash_frame_lazy():
+    df = frame_of_many_dtypes()
+    doubled = pl.col("i64") * 2
+    hashes = pl_series_hash.hash_frame(df.lazy().with_columns(doubled=doubled))
+    assert list(hashes) == df.columns + ["doubled"]
+    assert hashes == pl_series_hash.hash_frame(df.with_columns(doubled=doubled))
+
+
+def test_hash_frame_many_columns_and_chunks():
+    # 40 columns of 3 chunks each, longer than a batch
+    part = pl.DataFrame({f"c{i}": pl.int_range(i, 3000 + i, eager=True) for i in range(40)})
+    df = pl.concat([part, part.reverse(), part], rechunk=False)
+    assert df.n_chunks() == 3
+    hashes = pl_series_hash.hash_frame(df)
+    assert hashes == {name: hash_series(df[name]) for name in df.columns}
+    assert len(set(hashes.values())) == 40
+
+
+def test_hash_frame_empty():
+    assert pl_series_hash.hash_frame(pl.DataFrame()) == {}
+    no_rows = pl.DataFrame({"a": pl.Series([], dtype=pl.Int64), "b": pl.Series([], dtype=pl.String)})
+    assert pl_series_hash.hash_frame(no_rows) == {name: hash_series(no_rows[name]) for name in no_rows.columns}
+
+
+def test_hash_frame_unsupported_dtype():
+    df = pl.DataFrame({"a": [1, 2], "list": [[1], [2, 3]]})
+    with pytest.raises(pl.exceptions.ComputeError):
+        pl_series_hash.hash_frame(df)
+
+
+@pytest.mark.skipif(
+    not hasattr(pl.Config, "set_engine_affinity"), reason="this polars has one engine"
+)
+@pytest.mark.parametrize("affinity", ["in-memory", "streaming"])
+def test_hash_frame_whatever_the_engine_affinity(affinity):
+    df = frame_of_many_dtypes()
+    expected = {name: hash_series(df[name]) for name in df.columns}
+    with pl.Config() as cfg:
+        cfg.set_engine_affinity(affinity)
+        assert pl_series_hash.hash_frame(df) == expected
+        assert pl_series_hash.hash_frame(df.lazy()) == expected
 
 
 def test_hash_i8():
