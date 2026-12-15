@@ -39,6 +39,12 @@ const BATCH_SIZE: usize = 16 * 1024;
 // Nulls are written as 0 so the (undefined) bytes underneath a null can't
 // change the hash. The mask is bit packed across chunk boundaries, so the hash
 // doesn't depend on how the series is chunked.
+//
+// A series of nothing but nulls, of any dtype, stops after the length:
+//
+//   type id (1 byte)
+//   length (u64, little endian)
+//   0x02
 
 // Packs bits, least significant bit first, and hashes them in batches. Bits go
 // in 64 at a time, so a bitmap that doesn't start on a byte boundary, or a
@@ -159,6 +165,18 @@ impl BitPacker {
 
 type ChunkValidity<'a> = (usize, Option<&'a Bitmap>);
 
+// A series of nothing but nulls is its type and its length. This byte is
+// written straight after the length, where the values would start, and the
+// values and the null mask are left out. It takes the place of the 0x00 or
+// 0x01 that comes before a null mask, so it can't be either of those.
+const ALL_NULL: u8 = 2;
+
+// An empty series has no nulls. It is hashed like any series without them.
+#[inline]
+fn all_null(len: usize, null_count: usize) -> bool {
+    len > 0 && null_count == len
+}
+
 fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[ChunkValidity]) {
     if null_count == 0 {
         hasher.write(&[0u8]);
@@ -189,6 +207,10 @@ fn hash_primitive<N: NativeType>(
     hasher.write(&hardcode_bytes(type_id));
     hasher.write(extra);
     hasher.write(&(len as u64).to_le_bytes());
+    if all_null(len, null_count) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
 
     // no bigger than the longest chunk needs: arrays hash one short series per
     // row, and zeroing a whole batch for each of them costs more than the hash
@@ -492,6 +514,10 @@ fn hash_string_chunked(cb: &StringChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(11));
     hasher.write(&(cb.len() as u64).to_le_bytes());
+    if all_null(cb.len(), cb.null_count()) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
 
     let chunks: Vec<_> = cb.downcast_iter().collect();
     let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
@@ -509,6 +535,10 @@ fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(12));
     hasher.write(&(cb.len() as u64).to_le_bytes());
+    if all_null(cb.len(), cb.null_count()) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
 
     let chunks: Vec<_> = cb.downcast_iter().collect();
     let mut packer = BitPacker::new();
@@ -615,6 +645,10 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(20));
     hasher.write(&(physical.len() as u64).to_le_bytes());
+    if all_null(physical.len(), physical.null_count()) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
 
     // every category is turned into a record once, the elements then only
     // have to look theirs up
@@ -649,11 +683,14 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
     hasher.finish()
 }
 
-fn hash_null_series(_s:&Series) -> Option<u64> {
-    // fine, i guess, maybe I should return the length of the series here
-    // it all seems silly
-
-    Some(0)
+// A Null column is nothing but nulls whatever its length, so it is hashed the
+// way any other series of nothing but nulls is.
+fn hash_null_series(s: &Series) -> Option<u64> {
+    let mut hasher = XxHash64::with_seed(SEED);
+    hasher.write(&hardcode_bytes(24));
+    hasher.write(&(s.len() as u64).to_le_bytes());
+    hasher.write(&[if s.is_empty() { 0 } else { ALL_NULL }]);
+    Some(hasher.finish())
 }
 
 fn hash_single_series(s:&Series) -> Option<u64> {

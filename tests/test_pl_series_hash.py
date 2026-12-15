@@ -769,6 +769,13 @@ def test_hash_all_null_i128():
     assert hash_sequence([None, None, None], pl.Int128) == ALL_NULL_LEN_3_INT128
 
 
+def test_hash_all_null_dtypes_differ():
+    # the time unit, the time zone and the scale of a decimal are part of the
+    # type, so they still count when there are no values to tell apart
+    hashes = [expected for _, expected in ALL_NULL_LEN_3] + [ALL_NULL_LEN_3_INT128]
+    assert len(set(hashes)) == len(hashes)
+
+
 def test_hash_all_null_enum_same_as_categorical():
     # a categorical and an enum with the same strings hash the same, and with
     # nothing but nulls there are no strings
@@ -786,6 +793,48 @@ def test_hash_all_null_lengths_differ(dtype):
 
 def test_hash_all_null_longer_than_batch():
     assert hash_sequence([None] * 5000, pl.Int64) == I64_LEN_5000_ALL_NULL
+
+
+def test_hash_all_null_is_not_zeros():
+    assert hash_sequence([None] * 3, pl.Int64) != hash_sequence([0, 0, 0], pl.Int64)
+    assert hash_sequence([None] * 3, pl.Float64) != hash_sequence([0.0, 0.0, 0.0], pl.Float64)
+    assert hash_sequence([None] * 3, pl.Boolean) != hash_sequence([False] * 3, pl.Boolean)
+    assert hash_sequence([None] * 3, pl.String) != hash_sequence(["", "", ""], pl.String)
+    # one value among the nulls
+    assert hash_sequence([None] * 3, pl.Int64) != hash_sequence([None, None, 0], pl.Int64)
+    assert hash_sequence([None] * 3, pl.String) != hash_sequence([None, "", None], pl.String)
+
+
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Boolean, pl.String, pl.Datetime("us")], ids=str)
+@pytest.mark.parametrize("length", [1, 3, 64, 200])
+def test_hash_all_null_same_however_it_is_stored(dtype, length):
+    expected = hash_sequence([None] * length, dtype)
+    nulls = pl.Series([None] * length, dtype=dtype)
+    values = pl.Series([1] * length, dtype=pl.Int64).cast(dtype if dtype != pl.String else pl.Int64).cast(dtype)
+
+    # the middle of a longer series, with values on either side
+    middle = pl.concat([values, nulls, values]).slice(length, length)
+    assert middle.null_count() == length
+    assert hash_series(middle) == expected
+
+    # several chunks
+    if length >= 3:
+        chunked = pl.concat([nulls.slice(0, 1), nulls.slice(1, 1), nulls.slice(2)], rechunk=False)
+        assert chunked.n_chunks() == 3
+        assert hash_series(chunked) == expected
+
+    # scatter leaves the old values underneath the nulls
+    assert hash_series(values.clone().scatter(list(range(length)), None)) == expected
+
+    # a Null column cast to the dtype
+    assert hash_series(pl.Series([None] * length, dtype=pl.Null).cast(dtype)) == expected
+
+
+def test_hash_all_null_categorical_same_however_it_is_stored():
+    expected = hash_sequence([None] * 3, pl.Categorical)
+    longer = pl.Series(["a", None, None, None, "b"], dtype=pl.Categorical)
+    assert hash_series(longer.slice(1, 3)) == expected
+    assert hash_series(pl.Series([None] * 3, dtype=pl.String).cast(pl.Categorical)) == expected
 
 
 def test_hash_null_dtype():
