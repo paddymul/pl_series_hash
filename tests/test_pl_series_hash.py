@@ -1,3 +1,5 @@
+import warnings
+
 import polars as pl
 import pytest
 
@@ -104,12 +106,12 @@ def test_hash_u64_nan():
 
 def test_hash_null_str():
     result_1 = hash_sequence(["this", None, "is", "not", "pig", "latin"])
-    hash_1 = 4106027340556122483
+    hash_1 = 16583233918056338405
     assert hash_1 == result_1
 
     result_2 = hash_sequence(["this", "is", "not", "pig", "latin"])
 
-    hash_2 = 13508961007917248260
+    hash_2 = 11667259496183506825
     assert hash_2 == result_2
     assert hash_1 != hash_2
 
@@ -119,13 +121,13 @@ def test_hash_str():
     Basic test of the string hashing
     """
     result_1 = hash_sequence(["this", "is", "not"])
-    hash_1 = 5568711240597014937
+    hash_1 = 5932560877475614155
     assert hash_1 == result_1
 
     # Note the concatenation of this-is
     result_2 = hash_sequence(["thisis", "not", "pig", "latin"])
 
-    hash_2 = 13996995000229945778
+    hash_2 = 11368569206900496696
     assert hash_2 == result_2
     assert hash_1 != hash_2
 
@@ -134,7 +136,7 @@ def test_enum():
 
     vals = ["Polar", "Panda", "Brown", "Brown", "Polar"]
     enum_result = hash_sequence(vals, dtype=bears_enum)
-    assert enum_result == 9667549460406375702
+    assert enum_result == 7500711248923869805
 
     #we should get a different answer if this was strings
     assert enum_result != hash_sequence(vals)
@@ -145,7 +147,7 @@ def test_categorical():
     # further I'm not sure if this should all be treated like strings
     vals = ["Polar", "Panda", "Brown", "Brown", "Polar"]
     enum_result = hash_sequence(vals, dtype=pl.Categorical)
-    assert enum_result == 9667549460406375702
+    assert enum_result == 7500711248923869805
 
     #we should get a different answer if this was strings
     assert enum_result != hash_sequence(vals)
@@ -225,25 +227,25 @@ def test_hash_f64_large_nulls():
 
 def test_hash_str_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}" for i in range(5000)]
-    assert 3094550443925357785 == hash_sequence(vals)
+    assert 2323825039335564868 == hash_sequence(vals)
 
 
 def test_hash_str_longer_than_batch():
-    assert 11270512369364777496 == hash_sequence(["x" * 40000, "y", None, "z" * 20000])
-    assert 1722736321995709060 == hash_sequence(["a" * 16383, "b", "c" * 16384, "d"])
+    assert 7841345218540142229 == hash_sequence(["x" * 40000, "y", None, "z" * 20000])
+    assert 10764569774481490753 == hash_sequence(["a" * 16383, "b", "c" * 16384, "d"])
 
 
 def test_hash_categorical_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}" for i in range(5000)]
-    assert 18047335719867879821 == hash_sequence(vals, dtype=pl.Categorical)
+    assert 11764290187541752932 == hash_sequence(vals, dtype=pl.Categorical)
 
     categories = sorted({val for val in vals if val is not None})
-    assert 18047335719867879821 == hash_sequence(vals, dtype=pl.Enum(categories))
+    assert 11764290187541752932 == hash_sequence(vals, dtype=pl.Enum(categories))
 
 
 def test_hash_categorical_longer_than_batch():
     vals = ["x" * 40000, "y", None, "z" * 20000]
-    assert 1879525342795395898 == hash_sequence(vals, dtype=pl.Categorical)
+    assert 10205641141395228901 == hash_sequence(vals, dtype=pl.Categorical)
 
 
 def test_hash_large_same_across_chunks():
@@ -617,3 +619,377 @@ def test_hash_ignores_values_under_nulls():
     dirty_f = pl.Series([1.5, 123.0, 3.5], dtype=pl.Float64).scatter([1], None)
     assert hash_series(clean_f) == F64_NULL_AT_1
     assert hash_series(dirty_f) == F64_NULL_AT_1
+
+
+# Strings, categoricals and enums are hashed as one 16 byte record per element
+# followed by the null mask. A string of 12 bytes or fewer is written whole into
+# its record, a longer one is written as its length, its first 4 bytes and a
+# hash of the whole string.
+
+STR_EMPTY_EMPTY = 8060264607588616470
+STR_EMPTY_NULL = 8475560168579443334
+STR_NULL_EMPTY = 13659321752093995981
+STR_NULL_NULL = 3138050487390071527
+STR_EMPTY = 7160180000875191869
+STR_NULL = 17595892479243572280
+STR_NO_ELEMENTS = 11789976452855695353
+
+
+def test_hash_str_null_is_not_empty():
+    # a null and an empty string have the same record, the null mask tells
+    # them apart
+    assert STR_EMPTY_EMPTY == hash_sequence(["", ""], pl.String)
+    assert STR_EMPTY_NULL == hash_sequence(["", None], pl.String)
+    assert STR_NULL_EMPTY == hash_sequence([None, ""], pl.String)
+    assert STR_NULL_NULL == hash_sequence([None, None], pl.String)
+    assert STR_EMPTY == hash_sequence([""], pl.String)
+    assert STR_NULL == hash_sequence([None], pl.String)
+
+    all_hashes = [
+        STR_EMPTY_EMPTY,
+        STR_EMPTY_NULL,
+        STR_NULL_EMPTY,
+        STR_NULL_NULL,
+        STR_EMPTY,
+        STR_NULL,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+# ["a" * n], for lengths on both sides of the 12 bytes that fit in a record
+STR_A_TIMES = {
+    1: 15136452138744156801,
+    3: 110822411372985203,
+    4: 15901265961531911949,
+    5: 4304667652531194808,
+    11: 4656442306525612132,
+    12: 4064075777486022274,
+    13: 13144752944612504618,
+    14: 2647738211509305056,
+    16: 10034943112160608853,
+    17: 16980880393822224370,
+    100: 18065669459649028142,
+    1000: 2247626308230756783,
+}
+
+
+def test_hash_str_lengths_around_the_record_size():
+    for length, expected in STR_A_TIMES.items():
+        assert expected == hash_sequence(["a" * length])
+    assert len(set(STR_A_TIMES.values())) == len(STR_A_TIMES)
+
+
+STR_A = 15136452138744156801
+STR_A_ZERO = 14925360127282186079
+STR_A_ZERO_ZERO = 13158881135674970670
+STR_ZERO = 2173141397393989973
+
+
+def test_hash_str_trailing_zero_bytes():
+    # short strings are zero padded in their record, the length tells these
+    # apart
+    assert STR_A == hash_sequence(["a"])
+    assert STR_A_ZERO == hash_sequence(["a\0"])
+    assert STR_A_ZERO_ZERO == hash_sequence(["a\0\0"])
+    assert STR_ZERO == hash_sequence(["\0"])
+    assert STR_A == STR_A_TIMES[1]
+
+    all_hashes = [STR_A, STR_A_ZERO, STR_A_ZERO_ZERO, STR_ZERO, STR_EMPTY]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+STR_LONG = 6481780152066318602
+STR_LONG_LAST_BYTE_DIFFERS = 2705576177173739162
+STR_LONG_FIFTH_BYTE_DIFFERS = 10317675619890032581
+STR_LONG_FIRST_BYTE_DIFFERS = 17256054474505398489
+
+
+def test_hash_str_long_strings_with_the_same_length():
+    # only the length and the first 4 bytes of a long string are written as
+    # they are, the rest has to come through the hash of the string
+    base = "0123456789" * 4
+    assert STR_LONG == hash_sequence([base])
+    assert STR_LONG_LAST_BYTE_DIFFERS == hash_sequence([base[:-1] + "x"])
+    assert STR_LONG_FIFTH_BYTE_DIFFERS == hash_sequence([base[:4] + "x" + base[5:]])
+    assert STR_LONG_FIRST_BYTE_DIFFERS == hash_sequence(["x" + base[1:]])
+
+    all_hashes = [
+        STR_LONG,
+        STR_LONG_LAST_BYTE_DIFFERS,
+        STR_LONG_FIFTH_BYTE_DIFFERS,
+        STR_LONG_FIRST_BYTE_DIFFERS,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+STR_E_ACUTE_TIMES_6 = 12693035835652381127
+STR_E_ACUTE_TIMES_7 = 5264057783013046884
+STR_E_TIMES_12 = 7348403614026996675
+
+
+def test_hash_str_length_is_in_bytes():
+    # "é" is 2 bytes of utf8, so 6 of them fit in a record and 7 don't
+    assert STR_E_ACUTE_TIMES_6 == hash_sequence(["é" * 6])
+    assert STR_E_ACUTE_TIMES_7 == hash_sequence(["é" * 7])
+    assert STR_E_TIMES_12 == hash_sequence(["e" * 12])
+
+    all_hashes = [STR_E_ACUTE_TIMES_6, STR_E_ACUTE_TIMES_7, STR_E_TIMES_12]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+# ["one", "a string longer than 12 bytes", "three", "another string longer than 12 bytes"]
+# with a null in different places
+STR_NO_NULLS = 13713327360337866833
+STR_NULL_AT_0 = 5162804199990765760
+STR_NULL_AT_1 = 6925100774510058145
+STR_NULL_AT_2 = 4626974210175680996
+STR_NULL_AT_3 = 15218431656907929557
+STR_EMPTY_AT_1 = 9728759548296443473
+STR_TWO_NULLS_0_1 = 950151727145221719
+
+SHORT_AND_LONG = [
+    "one",
+    "a string longer than 12 bytes",
+    "three",
+    "another string longer than 12 bytes",
+]
+
+
+def with_nulls_at(vals, *positions):
+    return [None if i in positions else val for i, val in enumerate(vals)]
+
+
+def test_hash_str_null_positions():
+    assert STR_NO_NULLS == hash_sequence(SHORT_AND_LONG)
+    assert STR_NULL_AT_0 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 0))
+    assert STR_NULL_AT_1 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 1))
+    assert STR_NULL_AT_2 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 2))
+    assert STR_NULL_AT_3 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 3))
+    assert STR_TWO_NULLS_0_1 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 0, 1))
+    assert STR_EMPTY_AT_1 == hash_sequence(["one", "", "three", SHORT_AND_LONG[3]])
+
+    all_hashes = [
+        STR_NO_NULLS,
+        STR_NULL_AT_0,
+        STR_NULL_AT_1,
+        STR_NULL_AT_2,
+        STR_NULL_AT_3,
+        STR_TWO_NULLS_0_1,
+        STR_EMPTY_AT_1,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+def test_hash_str_ignores_values_under_nulls():
+    # polars can keep the old string underneath a null. It must not change the
+    # hash
+    dirty_short = pl.Series(["one", "junk", "three", SHORT_AND_LONG[3]]).scatter([1], None)
+    dirty_long = pl.Series(["one", "junk" * 10, "three", SHORT_AND_LONG[3]]).scatter([1], None)
+    assert STR_NULL_AT_1 == hash_series(dirty_short)
+    assert STR_NULL_AT_1 == hash_series(dirty_long)
+
+
+# Polars keeps a string longer than 12 bytes in a data buffer, and how the
+# buffers are laid out depends on how the series was made. The same strings must
+# hash the same whatever the layout is.
+
+MIXED_STRINGS = 10206936696310459973
+
+
+def mixed_strings() -> list[str | None]:
+    # short strings, long strings, long strings that repeat and nulls
+    vals: list[str | None] = []
+    for i in range(3000):
+        if i % 13 == 0:
+            vals.append(None)
+        elif i % 3 == 0:
+            vals.append(f"id_{i}")
+        elif i % 3 == 1:
+            vals.append(f"a long string that is all its own {i}")
+        else:
+            vals.append(f"a long string that repeats {i % 7}")
+    return vals
+
+
+def test_hash_str_layout_chunks():
+    vals = mixed_strings()
+    whole = pl.Series(vals)
+    chunked = pl.concat(
+        [pl.Series(vals[:1000]), pl.Series(vals[1000:1024]), pl.Series(vals[1024:])],
+        rechunk=False,
+    )
+    assert whole.n_chunks() == 1
+    assert chunked.n_chunks() == 3
+    assert MIXED_STRINGS == hash_series(whole)
+    assert MIXED_STRINGS == hash_series(chunked)
+    assert MIXED_STRINGS == hash_series(chunked.rechunk())
+
+
+def test_hash_str_layout_slice_of_a_longer_series():
+    # the slice keeps the data buffers of the whole series
+    vals = mixed_strings()
+    before = [f"a long string before the slice {i}" for i in range(77)]
+    after = [f"a long string after the slice {i}" for i in range(55)]
+    sliced = pl.Series(before + vals + after).slice(len(before), len(vals))
+    assert MIXED_STRINGS == hash_series(sliced)
+
+
+def test_hash_str_layout_filter_and_gather():
+    # filter and gather copy the views and share the data buffers, so the
+    # buffers hold strings the series no longer has, and the strings it does
+    # have are no longer in order
+    vals = mixed_strings()
+    padded = pl.Series([val for pair in zip(vals, reversed(vals)) for val in pair])
+    keep = pl.Series([True, False] * len(vals))
+    assert MIXED_STRINGS == hash_series(padded.filter(keep))
+
+    order = [(i * 7) % len(vals) for i in range(len(vals))]
+    shuffled = pl.Series([vals[i] for i in order])
+    back_in_order = [order.index(i) for i in range(len(vals))]
+    assert MIXED_STRINGS == hash_series(shuffled.gather(back_in_order))
+
+
+def test_hash_str_layout_parquet(tmp_path):
+    # a parquet dictionary page is read as one copy of each distinct string
+    # that many elements point to
+    path = tmp_path / "mixed_strings.parquet"
+    pl.DataFrame({"raw": mixed_strings()}).write_parquet(path)
+    assert MIXED_STRINGS == hash_series(pl.read_parquet(path)["raw"])
+
+
+# The hash of a long string is remembered by where the string is stored once
+# the elements of a series are seen to share their strings.
+
+STR_50_LONG_STRINGS_REPEATED = 16748777703215755505
+STR_40000_LONG_STRINGS_REPEATED = 6064151960139729717
+
+
+def test_hash_str_shared_long_strings():
+    distinct = [f"{i:02d} " + "-" * 40 for i in range(50)]
+    idx = [(i * 7) % 50 for i in range(60_000)]
+    shared = pl.Series(distinct).gather(idx)
+    copied = pl.Series([distinct[i] for i in idx])
+    assert STR_50_LONG_STRINGS_REPEATED == hash_series(shared)
+    assert STR_50_LONG_STRINGS_REPEATED == hash_series(copied)
+
+
+def test_hash_str_more_shared_long_strings_than_are_remembered():
+    # 40000 distinct strings don't all fit in what is remembered, so some of
+    # them are forgotten and hashed again
+    distinct = [f"{i:05d} " + "-" * (10 + i % 30) for i in range(40_000)]
+    idx = [(i * 7919) % 40_000 for i in range(150_000)]
+    shared = pl.Series(distinct).gather(idx)
+    copied = pl.Series([distinct[i] for i in idx])
+    assert STR_40000_LONG_STRINGS_REPEATED == hash_series(shared)
+    assert STR_40000_LONG_STRINGS_REPEATED == hash_series(copied)
+
+
+def test_hash_str_shared_long_strings_with_nulls():
+    vals = mixed_strings()
+    distinct = sorted({val for val in vals if val is not None})
+    idx = [None if val is None else distinct.index(val) for val in vals]
+    shared = pl.Series(distinct).gather(pl.Series(idx, dtype=pl.UInt32))
+    assert shared.to_list() == vals
+    assert MIXED_STRINGS == hash_series(shared)
+
+
+
+
+def test_hash_str_empty_series():
+    assert STR_NO_ELEMENTS == hash_sequence([], pl.String)
+    assert STR_NO_ELEMENTS == hash_series(pl.Series(["a", "b"]).slice(1, 0))
+    assert STR_NO_ELEMENTS != STR_EMPTY
+
+
+
+# A categorical or an enum writes the record of the string each element stands
+# for, whatever number polars uses for the category underneath.
+
+CAT_MIXED_STRINGS = 11851195916135805531
+CAT_NO_NULLS = 1483973354103141113
+CAT_NULL_AT_0 = 5289891374301438889
+CAT_NULL_AT_1 = 7894372304239012103
+CAT_NULL_AT_3 = 13489547917944995024
+CAT_ALL_NULL_LEN_1 = 5016166059133923991
+CAT_ALL_NULL_LEN_2 = 7617324032787544701
+CAT_NO_ELEMENTS = 5179418077718049894
+
+
+def test_hash_categorical_null_positions():
+    assert CAT_NO_NULLS == hash_sequence(SHORT_AND_LONG, pl.Categorical)
+    assert CAT_NULL_AT_0 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 0), pl.Categorical)
+    assert CAT_NULL_AT_1 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 1), pl.Categorical)
+    assert CAT_NULL_AT_3 == hash_sequence(with_nulls_at(SHORT_AND_LONG, 3), pl.Categorical)
+    assert CAT_ALL_NULL_LEN_1 == hash_sequence([None], pl.Categorical)
+    assert CAT_ALL_NULL_LEN_2 == hash_sequence([None, None], pl.Categorical)
+    assert CAT_NO_ELEMENTS == hash_sequence([], pl.Categorical)
+
+    all_hashes = [
+        CAT_NO_NULLS,
+        CAT_NULL_AT_0,
+        CAT_NULL_AT_1,
+        CAT_NULL_AT_3,
+        CAT_ALL_NULL_LEN_1,
+        CAT_ALL_NULL_LEN_2,
+        CAT_NO_ELEMENTS,
+        # the same strings in a String column
+        STR_NO_NULLS,
+        STR_NULL_AT_0,
+        STR_NULL_AT_1,
+        STR_NULL_AT_3,
+        STR_NULL,
+        STR_NULL_NULL,
+        STR_NO_ELEMENTS,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+def test_hash_categorical_order_of_the_categories():
+    vals = mixed_strings()
+    categories = sorted({val for val in vals if val is not None})
+    assert CAT_MIXED_STRINGS == hash_sequence(vals, pl.Categorical)
+    assert CAT_MIXED_STRINGS == hash_sequence(vals, pl.Enum(categories))
+    assert CAT_MIXED_STRINGS == hash_sequence(vals, pl.Enum(categories[::-1]))
+    # categories that no element has
+    more_categories = ["not used", *categories, "not used and longer than 12 bytes"]
+    assert CAT_MIXED_STRINGS == hash_sequence(vals, pl.Enum(more_categories))
+    # the first values of this one are seen in a different order
+    reordered = pl.Series(vals[::-1], dtype=pl.Categorical).reverse()
+    assert reordered.to_list() == vals
+    assert CAT_MIXED_STRINGS == hash_series(reordered)
+
+    assert CAT_MIXED_STRINGS != MIXED_STRINGS
+
+
+def test_hash_categorical_string_cache():
+    # with the string cache on the number polars keeps for a category is its
+    # position in the cache, not in the categories of the series
+    vals = mixed_strings()
+    with warnings.catch_warnings():
+        # newer versions of polars have replaced the string cache
+        warnings.simplefilter("ignore")
+        with pl.StringCache():
+            pl.Series([f"something else {i}" for i in range(1000)], dtype=pl.Categorical)
+            cached = pl.Series(vals, dtype=pl.Categorical)
+            assert CAT_MIXED_STRINGS == hash_series(cached)
+
+
+def test_hash_categorical_slice_of_a_longer_series():
+    # the slice keeps the categories of the whole series
+    vals = mixed_strings()
+    before = [f"before the slice {i}" for i in range(77)]
+    sliced = pl.Series(before + vals + before, dtype=pl.Categorical).slice(len(before), len(vals))
+    assert CAT_MIXED_STRINGS == hash_series(sliced)
+
+
+
+STRUCT_OF_STRINGS = 11419434719821161979
+
+
+def test_hash_struct_of_strings():
+    # a struct is hashed from the hashes of its fields
+    vals = mixed_strings()
+    struct = pl.DataFrame(
+        {"a": pl.Series(vals), "b": pl.Series(vals, dtype=pl.Categorical)}
+    ).to_struct("raw")
+    assert STRUCT_OF_STRINGS == hash_series(struct)
