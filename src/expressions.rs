@@ -122,6 +122,8 @@ fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[Chunk
 
 fn hash_primitive<N: NativeType>(
     type_id: u8,
+    // written after the type id, for what the values mean beyond their dtype
+    extra: &[u8],
     len: usize,
     null_count: usize,
     chunks: &[&PrimitiveArray<N>],
@@ -130,6 +132,7 @@ fn hash_primitive<N: NativeType>(
     let per_batch = BATCH_SIZE / width;
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(type_id));
+    hasher.write(extra);
     hasher.write(&(len as u64).to_le_bytes());
 
     // no bigger than the longest chunk needs: arrays hash one short series per
@@ -175,7 +178,7 @@ macro_rules! hash_func {
     ($a:ident, $b:ty, $type_num:expr) => {
         fn $a(cb: &$b) -> u64 {
             let chunks: Vec<_> = cb.downcast_iter().collect();
-            hash_primitive($type_num, cb.len(), cb.null_count(), &chunks)
+            hash_primitive($type_num, &[], cb.len(), cb.null_count(), &chunks)
         }
     };
 }
@@ -191,9 +194,19 @@ hash_func!(hash_u8_chunked, UInt8Chunked, 8);
 hash_func!(hash_f64_chunked, Float64Chunked, 9);
 hash_func!(hash_f32_chunked, Float32Chunked, 10);
 hash_func!(hash_datetime_chunked, DatetimeChunked, 13);
-hash_func!(hash_duration_chunked, DurationChunked, 14);
 hash_func!(hash_time_chunked, TimeChunked, 15);
 hash_func!(hash_date_chunked, DateChunked, 16);
+
+// The same integers are a different length of time in each unit
+fn hash_duration_chunked(cb: &DurationChunked) -> u64 {
+    let unit = match cb.time_unit() {
+        TimeUnit::Nanoseconds => 0u8,
+        TimeUnit::Microseconds => 1,
+        TimeUnit::Milliseconds => 2,
+    };
+    let chunks: Vec<_> = cb.downcast_iter().collect();
+    hash_primitive(14, &[unit], cb.len(), cb.null_count(), &chunks)
+}
 //  #[cfg(feature = "dtype-decimal")]
 // hash_func!(hash_decimal_chunked, &DecimalChunked, 17);
 
