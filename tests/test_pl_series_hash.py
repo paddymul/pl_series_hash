@@ -233,6 +233,19 @@ def test_hash_str_longer_than_batch():
     assert 1722736321995709060 == hash_sequence(["a" * 16383, "b", "c" * 16384, "d"])
 
 
+def test_hash_categorical_large():
+    vals = [None if i % 11 == 0 else f"value_{i % 997}" for i in range(5000)]
+    assert 18047335719867879821 == hash_sequence(vals, dtype=pl.Categorical)
+
+    categories = sorted({val for val in vals if val is not None})
+    assert 18047335719867879821 == hash_sequence(vals, dtype=pl.Enum(categories))
+
+
+def test_hash_categorical_longer_than_batch():
+    vals = ["x" * 40000, "y", None, "z" * 20000]
+    assert 1879525342795395898 == hash_sequence(vals, dtype=pl.Categorical)
+
+
 def test_hash_large_same_across_chunks():
     whole = pl.Series(list(range(3000)), dtype=pl.Int64)
     chunked = pl.concat([whole[:1000], whole[1000:1024], whole[1024:]], rechunk=False)

@@ -289,18 +289,24 @@ fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
 fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(20));
+    let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
     let mut count: u64 = 0;
     for val in cb.iter_str() {
         count += 1;
         match val {
             Some(val) => {
-                hasher.write(val.as_bytes());
-                hasher.write(STRING_SEPERATOR);
-                hasher.write(&count.to_le_bytes());
+                buf.extend_from_slice(val.as_bytes());
+                buf.extend_from_slice(STRING_SEPERATOR);
+                buf.extend_from_slice(&count.to_le_bytes());
             },
-            _ => hasher.write(NAN_SEPERATOR)
+            _ => buf.extend_from_slice(NAN_SEPERATOR),
+        }
+        if buf.len() >= BATCH_SIZE {
+            hasher.write(&buf);
+            buf.clear();
         }
     }
+    hasher.write(&buf);
     hasher.finish()
 }
 
