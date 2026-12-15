@@ -133,7 +133,10 @@ fn hash_primitive<N: NativeType>(
     hasher.write(&hardcode_bytes(type_id));
     hasher.write(&(len as u64).to_le_bytes());
 
-    let mut buf = vec![0u8; BATCH_SIZE];
+    // no bigger than the longest chunk needs: arrays hash one short series per
+    // row, and zeroing a whole batch for each of them costs more than the hash
+    let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
+    let mut buf = vec![0u8; per_batch.min(longest_chunk) * width];
     for arr in chunks {
         let values = arr.values().as_slice();
         match arr.validity() {
