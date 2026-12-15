@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import polars as pl
 import pytest
 
@@ -194,6 +196,59 @@ def test_hash_small_int_nulls():
     assert 9677744788979938805 == hash_sequence([-5, 3, None, 20], dtype=pl.Int16)
 
 
+def test_hash_i128():
+    result = hash_sequence([-5, 3, 20], dtype=pl.Int128)
+    assert 8343674235058727872 == result
+    # the same values as an Int64 give a different hash
+    assert hash_sequence([-5, 3, 20], dtype=pl.Int64) != result
+
+
+def test_hash_i128_beyond_64_bits():
+    # all 16 bytes of a value are hashed, not just the low 8
+    assert 5954148370628933785 == hash_sequence([2**100, -(2**100), 1], dtype=pl.Int128)
+
+
+def test_hash_i128_nulls():
+    assert 10042786628918108452 == hash_sequence([5, 3, None, 20], dtype=pl.Int128)
+
+
+# a decimal is stored as an integer scaled by 10 ** scale. 1.50, 2.25 and -3.00
+# are 150, 225 and -300 at a scale of 2
+DECIMAL_10_2_HASH = 3370874161175845474
+DECIMAL_10_2_NULL_AT_1 = 8556096264729533046
+DECIMAL_10_3_HASH = 5146658677092499902
+DECIMAL_12_2_HASH = 10307947418313379373
+I128_150_225_NEG300_HASH = 17302006650134541861
+
+
+def decimal_series(vals, precision=10, scale=2) -> pl.Series:
+    vals = [None if v is None else Decimal(v) for v in vals]
+    return pl.Series(vals, dtype=pl.Decimal(precision, scale))
+
+
+def test_hash_decimal():
+    assert DECIMAL_10_2_HASH == hash_series(decimal_series(["1.50", "2.25", "-3.00"]))
+    assert DECIMAL_10_2_NULL_AT_1 == hash_series(decimal_series(["1.50", None, "-3.00"]))
+    assert DECIMAL_10_2_HASH != DECIMAL_10_2_NULL_AT_1
+
+
+def test_hash_decimal_scale_and_precision_differ():
+    # the stored integers are 150, 225 and -300 in every one of these
+    scale_3 = decimal_series(["0.150", "0.225", "-0.300"], 10, 3)
+    precision_12 = decimal_series(["1.50", "2.25", "-3.00"], 12, 2)
+    assert DECIMAL_10_3_HASH == hash_series(scale_3)
+    assert DECIMAL_12_2_HASH == hash_series(precision_12)
+    assert I128_150_225_NEG300_HASH == hash_sequence([150, 225, -300], dtype=pl.Int128)
+
+    all_hashes = [
+        DECIMAL_10_2_HASH,
+        DECIMAL_10_3_HASH,
+        DECIMAL_12_2_HASH,
+        I128_150_225_NEG300_HASH,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
 # The tests below cover inputs larger than the 3-6 element ones above. They
 # guard any implementation that batches writes: the strings are bigger than the
 # 16 KB batch, and 1024 i64 values is exactly 16 KB of values.
@@ -294,6 +349,7 @@ UINT8_5_8_20_HASH = 17928755050184902041
 UINT16_5_8_20_HASH = 814776334288620982
 UINT32_5_8_20_HASH = 11212150075352366199
 UINT64_5_8_20_HASH = 3433826584634889218
+INT128_5_8_20_HASH = 15836830649447257875
 
 
 def test_hash_same_values_different_int_dtypes():
@@ -305,6 +361,7 @@ def test_hash_same_values_different_int_dtypes():
     assert UINT16_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt16)
     assert UINT32_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt32)
     assert UINT64_5_8_20_HASH == hash_sequence([5, 8, 20], pl.UInt64)
+    assert INT128_5_8_20_HASH == hash_sequence([5, 8, 20], pl.Int128)
 
     all_hashes = [
         INT8_5_8_20_HASH,
@@ -315,6 +372,7 @@ def test_hash_same_values_different_int_dtypes():
         UINT16_5_8_20_HASH,
         UINT32_5_8_20_HASH,
         UINT64_5_8_20_HASH,
+        INT128_5_8_20_HASH,
     ]
     assert len(set(all_hashes)) == len(all_hashes)
 
@@ -651,7 +709,16 @@ def test_hash_chunks_with_and_without_nulls_i64():
 
 @pytest.mark.parametrize(
     "dtype",
-    [pl.Int8, pl.UInt32, pl.Float32, pl.Float64, pl.Date, pl.Datetime("us")],
+    [
+        pl.Int8,
+        pl.UInt32,
+        pl.Float32,
+        pl.Float64,
+        pl.Date,
+        pl.Datetime("us"),
+        pl.Int128,
+        pl.Decimal(20, 2),
+    ],
     ids=str,
 )
 def test_hash_chunks_same_as_whole(dtype):
@@ -720,7 +787,16 @@ def test_hash_long_chunks_with_and_without_nulls_bool():
 
 @pytest.mark.parametrize(
     "dtype",
-    [pl.Int16, pl.UInt32, pl.Float64, pl.Boolean, pl.Date, pl.Datetime("us")],
+    [
+        pl.Int16,
+        pl.UInt32,
+        pl.Float64,
+        pl.Boolean,
+        pl.Date,
+        pl.Datetime("us"),
+        pl.Int128,
+        pl.Decimal(20, 2),
+    ],
     ids=str,
 )
 def test_hash_long_chunks_same_as_whole(dtype):
@@ -746,7 +822,7 @@ def test_hash_chunk_boundary_moves_nothing():
         assert hash_series(two_chunks) == expected
 
 
-@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean])
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean, pl.Int128])
 @pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9, 64, 67])
 @pytest.mark.parametrize("length", [1, 7, 8, 9, 60, 63, 64, 65, 129, 200])
 def test_hash_sliced_series_same_as_fresh(dtype, offset, length):
