@@ -559,6 +559,60 @@ def test_hash_chunks_same_as_whole_bool():
     assert hash_series(chunked) == hash_series(whole)
 
 
+# The null mask and the bool values are built from 64 bit words, so the tests
+# above that use a few elements never fill one. These chunk lengths are around
+# 64 and 8, with and without nulls.
+LONG_CHUNKS_I64 = 18329139513157506081
+LONG_CHUNKS_BOOL = 7131067764679168628
+
+
+def long_chunk_parts(dtype) -> list[pl.Series]:
+    def part(n, null_every):
+        vals = [None if null_every and i % null_every == 0 else i for i in range(n)]
+        return pl.Series(vals, dtype=pl.Int64).cast(dtype)
+
+    return [
+        part(3, 2),
+        part(200, 0),
+        part(5, 3),
+        part(130, 0),
+        part(64, 5),
+        part(1, 1),
+        part(70, 4),
+    ]
+
+
+def test_hash_long_chunks_with_and_without_nulls_i64():
+    chunked = pl.concat(long_chunk_parts(pl.Int64), rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == 7
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == LONG_CHUNKS_I64
+    assert hash_series(whole) == LONG_CHUNKS_I64
+
+
+def test_hash_long_chunks_with_and_without_nulls_bool():
+    chunked = pl.concat(long_chunk_parts(pl.Boolean), rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == 7
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == LONG_CHUNKS_BOOL
+    assert hash_series(whole) == LONG_CHUNKS_BOOL
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [pl.Int16, pl.UInt32, pl.Float64, pl.Boolean, pl.Date, pl.Datetime("us")],
+    ids=str,
+)
+def test_hash_long_chunks_same_as_whole(dtype):
+    chunked = pl.concat(long_chunk_parts(dtype), rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == 7
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == hash_series(whole)
+
+
 def test_hash_chunk_boundary_moves_nothing():
     # the same 20 values split at every possible place
     vals = [None if i % 3 == 0 else i for i in range(20)]
@@ -575,15 +629,15 @@ def test_hash_chunk_boundary_moves_nothing():
 
 
 @pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt8, pl.Float64, pl.Boolean])
-@pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9])
-@pytest.mark.parametrize("length", [1, 7, 8, 9, 60])
+@pytest.mark.parametrize("offset", [0, 1, 3, 5, 7, 8, 9, 64, 67])
+@pytest.mark.parametrize("length", [1, 7, 8, 9, 60, 63, 64, 65, 129, 200])
 def test_hash_sliced_series_same_as_fresh(dtype, offset, length):
     # a slice shares the buffers of the original, including the null mask, with
     # a bit offset into it
     if dtype == pl.Boolean:
-        vals = [None if i % 3 == 0 else i % 2 == 0 for i in range(100)]
+        vals = [None if i % 3 == 0 else i % 2 == 0 for i in range(300)]
     else:
-        vals = [None if i % 3 == 0 else i for i in range(100)]
+        vals = [None if i % 3 == 0 else i % 100 for i in range(300)]
     sliced = pl.Series(vals, dtype=dtype).slice(offset, length)
     fresh = pl.Series(sliced.to_list(), dtype=dtype)
     assert len(sliced) == length
@@ -604,3 +658,18 @@ def test_hash_ignores_values_under_nulls():
     dirty_f = pl.Series([1.5, 123.0, 3.5], dtype=pl.Float64).scatter([1], None)
     assert hash_series(clean_f) == F64_NULL_AT_1
     assert hash_series(dirty_f) == F64_NULL_AT_1
+
+
+BOOL_LONG_NULLS = 14390724850408939813
+
+
+def test_hash_ignores_values_under_nulls_bool():
+    # 200 elements is three 64 bit words and a tail of 8. There is a null in the
+    # first word, in a later word and in the tail. scatter on a boolean series
+    # clears the bit under the null, but a comparison is computed from the old
+    # integer underneath it, so here the bit under each null is set
+    null_at = [5, 70, 199]
+    clean = pl.Series([None if i in null_at else True for i in range(200)], dtype=pl.Boolean)
+    dirty = pl.Series([1] * 200, dtype=pl.Int64).scatter(null_at, None) > 0
+    assert hash_series(clean) == BOOL_LONG_NULLS
+    assert hash_series(dirty) == BOOL_LONG_NULLS
