@@ -13,13 +13,13 @@ This will be used by [buckaroo](https://github.com/paddymul/buckaroo) to enable 
 >>> df = pl.DataFrame({"u64": pl.Series([5, 3, 20], dtype=pl.UInt64)})
 >>> df.select(hash_col=hash_xx("u64"))
 shape: (1, 1)
-┌─────────────────────┐
-│ hash_col            │
-│ ---                 │
-│ u64                 │
-╞═════════════════════╡
-│ 3916866820294260261 │
-└─────────────────────┘
+┌────────────────────┐
+│ hash_col           │
+│ ---                │
+│ u64                │
+╞════════════════════╡
+│ 517570079430708976 │
+└────────────────────┘
 ```
 
 You can hash every column in a dataframe with the namespaced function.
@@ -34,7 +34,7 @@ df.select(pl.all().pl_series_hash.hash_xx())
 ```python
 >>> from pl_series_hash import hash_frame
 >>> hash_frame(pl.DataFrame({"u64": pl.Series([5, 3, 20], dtype=pl.UInt64), "i64": [5, 3, 20]}))
-{'u64': 3916866820294260261, 'i64': 17304372951229673401}
+{'u64': 517570079430708976, 'i64': 226730693945066196}
 ```
 
 Use it, or `df.select`, when there are many columns. They run on the in-memory engine, which hashes the columns in parallel. The streaming engine hashes them one after another, and in polars 2 that is the engine `LazyFrame.collect()` uses unless you pass `engine="in-memory"`. On 16 Int64 columns of 5M rows that is 38 ms against 5 ms.
@@ -61,6 +61,8 @@ Hash values are stable across chunking and platforms: a series hashes the same h
 0.4.0 changes the byte stream for String, Categorical and Enum columns. They are now hashed as a 16 byte record for every element followed by the null mask (the old stream was the bytes of each string followed by a separator), so hashes for those dtypes differ from the ones produced by 0.3.x. Struct and Array hashes also differ when they hold strings, categoricals or enums.
 
 0.4.0 also changes the hash of every column that is nothing but nulls, whatever its dtype. It is now hashed as its type and its length (the old stream wrote a zero for every element and then the null mask). Null columns are hashed the same way, so their hash now depends on their length (it used to be 0 for every Null column). Struct and Array hashes differ when a field or a row is entirely null.
+
+0.4.0 also hashes the byte stream with the 64 bit XXH3 where 0.3.x used XXH64. XXH3 is about twice as fast on the 16KB batches the stream is written in. This changes every hash, of every dtype.
 
 A String column hashes the same however polars has laid its strings out in memory: read from a parquet file, sliced, filtered or built in python.
 
@@ -107,6 +109,8 @@ Null  - Currently implemented but I don't know the use case for this
 ## Basic implementation
 
 This uses [twox-hash](https://github.com/shepmaster/twox-hash) a very performant hashing library.
+
+Every series is turned into a stream of bytes, described below, and the hash of the series is the 64 bit [XXH3](https://xxhash.com/) hash of that stream with the seed 1234.
 
 For each series I first write out a type identifier (1 byte).
 

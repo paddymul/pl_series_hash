@@ -9,7 +9,7 @@ use polars_arrow::bitmap::Bitmap;
 use polars_arrow::buffer::Buffer;
 use polars_arrow::types::NativeType;
 use pyo3_polars::derive::polars_expr;
-use twox_hash::{XxHash3_64, XxHash64};
+use twox_hash::XxHash3_64;
 
 // String records are hashed straight out of the memory polars keeps them in,
 // which is only the byte stream described below on a little endian machine.
@@ -17,13 +17,64 @@ use twox_hash::{XxHash3_64, XxHash64};
 compile_error!("pl-series-hash only supports little endian targets");
 
 const SEED: u64 = 1234;
+
+// XXH3 only uses its 192 byte secret for more than 240 bytes of input, and
+// with a seed the secret has to be derived from it first.
+const SHORT_STREAM: usize = 240;
+
+// The byte stream of a series, described below for each kind of dtype, is
+// hashed with the 64 bit XXH3.
+//
+// A streaming XXH3 hasher derives and allocates its secret when it is made.
+// That is nothing next to a column, but an array hashes one short series for
+// every row. So the first 240 bytes are kept here, and the streaming hasher is
+// only made if more turn up. A stream that stays short is hashed in one call,
+// which gives the same hash as streaming it.
+struct StreamHasher {
+    short: [u8; SHORT_STREAM],
+    short_len: usize,
+    long: Option<XxHash3_64>,
+}
+
+fn new_hasher() -> StreamHasher {
+    StreamHasher {
+        short: [0; SHORT_STREAM],
+        short_len: 0,
+        long: None,
+    }
+}
+
+impl Hasher for StreamHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        if let Some(long) = self.long.as_mut() {
+            long.write(bytes);
+        } else if self.short_len + bytes.len() <= SHORT_STREAM {
+            self.short[self.short_len..self.short_len + bytes.len()].copy_from_slice(bytes);
+            self.short_len += bytes.len();
+        } else {
+            let mut long = XxHash3_64::with_seed(SEED);
+            long.write(&self.short[..self.short_len]);
+            long.write(bytes);
+            self.long = Some(long);
+        }
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        match &self.long {
+            Some(long) => long.finish(),
+            None => XxHash3_64::oneshot_with_seed(SEED, &self.short[..self.short_len]),
+        }
+    }
+}
 fn hardcode_bytes(i: u8) -> [u8; 1] {
     i.to_le_bytes()
 }
 
 // Bytes are collected in a local buffer and written to the hasher in batches.
-// Many tiny writes are several times slower than a few large ones. XxHash64 is
-// a streaming hash, so the result is the same as writing every piece
+// Many tiny writes are several times slower than a few large ones. XXH3 is a
+// streaming hash, so the result is the same as writing every piece
 // separately.
 const BATCH_SIZE: usize = 16 * 1024;
 
@@ -68,7 +119,7 @@ impl BitPacker {
     }
 
     #[inline]
-    fn flush_if_full(&mut self, hasher: &mut XxHash64) {
+    fn flush_if_full(&mut self, hasher: &mut StreamHasher) {
         if self.buf.len() >= BATCH_SIZE {
             hasher.write(&self.buf);
             self.buf.clear();
@@ -77,7 +128,7 @@ impl BitPacker {
 
     // Appends 64 bits. bit 0 of the word comes first.
     #[inline]
-    fn push_word(&mut self, word: u64, hasher: &mut XxHash64) {
+    fn push_word(&mut self, word: u64, hasher: &mut StreamHasher) {
         // the chunk iterator reads bytes in native order
         let word = word.to_le();
         if self.nbits == 0 {
@@ -92,7 +143,7 @@ impl BitPacker {
     }
 
     // Appends the low `n` bits of `bits`, n < 64. Any higher bits are ignored.
-    fn push_bits(&mut self, mut bits: u64, mut n: usize, hasher: &mut XxHash64) {
+    fn push_bits(&mut self, mut bits: u64, mut n: usize, hasher: &mut StreamHasher) {
         while n > 0 {
             let take = n.min(8 - self.nbits as usize);
             self.acc |= ((bits & ((1u64 << take) - 1)) as u8) << self.nbits;
@@ -109,7 +160,7 @@ impl BitPacker {
     }
 
     // Appends `n` copies of a bit.
-    fn push_run(&mut self, bit: bool, n: usize, hasher: &mut XxHash64) {
+    fn push_run(&mut self, bit: bool, n: usize, hasher: &mut StreamHasher) {
         let word = if bit { u64::MAX } else { 0 };
         for _ in 0..n / 64 {
             self.push_word(word, hasher);
@@ -121,7 +172,7 @@ impl BitPacker {
     }
 
     // Appends every bit of a bitmap, or of a bitmap anded with a second one.
-    fn push_bitmap(&mut self, bitmap: &Bitmap, and: Option<&Bitmap>, hasher: &mut XxHash64) {
+    fn push_bitmap(&mut self, bitmap: &Bitmap, and: Option<&Bitmap>, hasher: &mut StreamHasher) {
         match and {
             None => {
                 let (bytes, offset, len) = bitmap.as_slice();
@@ -156,7 +207,7 @@ impl BitPacker {
     }
 
     // writes out everything, padding the last byte with zeros
-    fn finish(mut self, hasher: &mut XxHash64) {
+    fn finish(mut self, hasher: &mut StreamHasher) {
         if self.nbits > 0 {
             self.buf.push(self.acc);
         }
@@ -178,7 +229,7 @@ fn all_null(len: usize, null_count: usize) -> bool {
     len > 0 && null_count == len
 }
 
-fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[ChunkValidity]) {
+fn write_validity_mask(hasher: &mut StreamHasher, null_count: usize, chunks: &[ChunkValidity]) {
     if null_count == 0 {
         hasher.write(&[0u8]);
         return;
@@ -223,7 +274,7 @@ fn hash_primitive<N: NativeType>(
 ) -> u64 {
     let width = std::mem::size_of::<N>();
     let per_batch = BATCH_SIZE / width;
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(type_id));
     hasher.write(extra);
     hasher.write(&(len as u64).to_le_bytes());
@@ -551,7 +602,7 @@ fn nulls_of(validity: Option<&Bitmap>) -> Option<&Bitmap> {
     validity.filter(|validity| validity.unset_bits() > 0)
 }
 
-fn write_string_records(hasher: &mut XxHash64, arr: &Utf8ViewArray, records: &mut [View]) {
+fn write_string_records(hasher: &mut StreamHasher, arr: &Utf8ViewArray, records: &mut [View]) {
     let mut writer = RecordWriter::new(arr);
     let mut is_valid = nulls_of(arr.validity()).map(|validity| validity.iter());
     for batch in arr.views().as_slice().chunks(RECORDS_PER_BATCH) {
@@ -567,7 +618,7 @@ fn write_string_records(hasher: &mut XxHash64, arr: &Utf8ViewArray, records: &mu
 }
 
 fn hash_string_chunked(cb: &StringChunked) -> u64 {
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(11));
     hasher.write(&(cb.len() as u64).to_le_bytes());
     if all_null(cb.len(), cb.null_count()) {
@@ -588,7 +639,7 @@ fn hash_string_chunked(cb: &StringChunked) -> u64 {
 }
 
 fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(12));
     hasher.write(&(cb.len() as u64).to_le_bytes());
     if all_null(cb.len(), cb.null_count()) {
@@ -610,7 +661,7 @@ fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
 }
 
 fn hash_struct_series(cb: &StructChunked) -> Option<u64> {
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(18));
     let mut count: u64 = 0;
     for ser in cb.fields_as_series() {
@@ -628,7 +679,7 @@ fn hash_struct_series(cb: &StructChunked) -> Option<u64> {
 }
 
 fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(19));
     let mut count: u64 = 0;
     let num_columns = cb.len();
@@ -660,7 +711,7 @@ fn hash_array_series(cb: &ArrayChunked) -> Option<u64> {
 // Writes the record of the category every element stands for. record_of takes
 // the physical value of an element that isn't null.
 fn write_category_records<F: Fn(u32) -> View>(
-    hasher: &mut XxHash64,
+    hasher: &mut StreamHasher,
     physical: &UInt32Chunked,
     record_of: F,
 ) {
@@ -698,7 +749,7 @@ fn write_category_records<F: Fn(u32) -> View>(
 
 fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
     let physical = cb.physical();
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(20));
     hasher.write(&(physical.len() as u64).to_le_bytes());
     if all_null(physical.len(), physical.null_count()) {
@@ -742,7 +793,7 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
 // A Null column is nothing but nulls whatever its length, so it is hashed the
 // way any other series of nothing but nulls is.
 fn hash_null_series(s: &Series) -> Option<u64> {
-    let mut hasher = XxHash64::with_seed(SEED);
+    let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(24));
     hasher.write(&(s.len() as u64).to_le_bytes());
     hasher.write(&[if s.is_empty() { 0 } else { ALL_NULL }]);
