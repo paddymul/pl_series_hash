@@ -1080,6 +1080,25 @@ def test_hash_str_shared_long_strings_with_nulls():
     assert MIXED_STRINGS == hash_series(shared)
 
 
+@pytest.mark.parametrize("offset", [0, 1, 3, 7, 8, 9, 1000, 1023, 1024, 1025])
+@pytest.mark.parametrize("length", [0, 1, 7, 8, 9, 60, 1024, 1500])
+def test_hash_str_sliced_same_as_fresh(offset, length):
+    sliced = pl.Series(mixed_strings()).slice(offset, length)
+    fresh = pl.Series(sliced.to_list(), dtype=pl.String)
+    assert len(sliced) == length
+    assert hash_series(sliced) == hash_series(fresh)
+
+
+def test_hash_str_chunk_boundary_moves_nothing():
+    vals = with_nulls_at(SHORT_AND_LONG * 5, 3, 4, 11)
+    expected = hash_sequence(vals)
+    for split in range(1, len(vals)):
+        two_chunks = pl.concat(
+            [pl.Series(vals[:split], dtype=pl.String), pl.Series(vals[split:], dtype=pl.String)],
+            rechunk=False,
+        )
+        assert two_chunks.n_chunks() == 2
+        assert hash_series(two_chunks) == expected
 
 
 def test_hash_str_empty_series():
@@ -1168,6 +1187,14 @@ def test_hash_categorical_slice_of_a_longer_series():
     sliced = pl.Series(before + vals + before, dtype=pl.Categorical).slice(len(before), len(vals))
     assert CAT_MIXED_STRINGS == hash_series(sliced)
 
+
+@pytest.mark.parametrize("offset", [0, 1, 7, 8, 9, 1023, 1024])
+@pytest.mark.parametrize("length", [0, 1, 8, 9, 1024, 1500])
+def test_hash_categorical_sliced_same_as_fresh(offset, length):
+    sliced = pl.Series(mixed_strings(), dtype=pl.Categorical).slice(offset, length)
+    fresh = pl.Series(sliced.to_list(), dtype=pl.Categorical)
+    assert len(sliced) == length
+    assert hash_series(sliced) == hash_series(fresh)
 
 
 STRUCT_OF_STRINGS = 11419434719821161979
