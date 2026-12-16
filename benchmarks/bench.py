@@ -4,7 +4,7 @@
     .venv/bin/python benchmarks/bench.py --filter String  # cases with "String" in the name
     .venv/bin/python benchmarks/bench.py --exclude Binary # all but those
     .venv/bin/python benchmarks/bench.py --scale 0.01     # 1% of the rows, to try it out
-    .venv/bin/python benchmarks/bench.py --bytes 1e9      # every column about a gigabyte
+    .venv/bin/python benchmarks/bench.py --bytes 1e7      # every frame about 10 MB
     .venv/bin/python benchmarks/bench.py --json out.json
 
 Every case is one frame, and what is timed is df.select(hash_xx(pl.all())) on the
@@ -234,8 +234,8 @@ add("string", "String, all empty", lambda n: pl.select(pl.repeat("", n).alias("x
 add("string", "String 8 bytes, 10% nulls", lambda n: with_nulls(strings(n, 8), 100))
 add("string", "String 40 bytes, 10% nulls", lambda n: with_nulls(strings(n, 40), 100))
 add("string", "String 8 bytes, 100 distinct", lambda n: strings(n, 8, distinct=100))
-add("string", "String 60 bytes, 100 distinct", lambda n: strings(n, 60, distinct=100))
-add("string", "String 60 bytes, 100 distinct, read from parquet", lambda n: through_parquet(strings(n, 60, distinct=100)))
+add("string", "String 60 bytes, 100 distinct", lambda n: strings(n, 60, distinct=100), rows=3 * N // 5)
+add("string", "String 60 bytes, 100 distinct, read from parquet", lambda n: through_parquet(strings(n, 60, distinct=100)), rows=3 * N // 5)
 add("string", "String 40 bytes, read from parquet", lambda n: through_parquet(strings(n, 40)))
 
 add("categorical", "Categorical 8 bytes, 100 distinct", lambda n: strings(n, 8, distinct=100).cast(pl.Categorical))
@@ -261,8 +261,36 @@ add(
 add("nested", "Array(Float64, 4)", lambda n: numbers(n * 4, pl.Float64).reshape((n, 4)), rows=N // 10)
 add("nested", "Array(Int64, 16)", lambda n: numbers(n * 16, pl.Int64).reshape((n, 16)), rows=N // 25)
 
-add("frame", "16 Int64 columns", lambda n: pl.DataFrame({f"c{i}": numbers(n, pl.Int64, seed=i) for i in range(16)}))
+# Whole frames, which polars hashes a column to a thread. No case is more than
+# 200 MB. The first row of them is the same 200 MB of Int64 cut into more and
+# more columns, so it shows what the threads add.
+FRAME_BYTES = 200_000_000
+
+
+def columns(count: int, make: Callable[[int, int], pl.Series]) -> Callable[[int], pl.DataFrame]:
+    """a frame of count columns, each made by make(rows, seed)"""
+    return lambda n: pl.DataFrame({f"c{i}": make(n, 100 + i) for i in range(count)})
+
+
+for _count in [1, 2, 4, 8, 16, 32, 64]:
+    add(
+        "frame",
+        f"{_count} Int64 column{'s' if _count > 1 else ''}",
+        columns(_count, lambda n, seed: numbers(n, pl.Int64, seed)),
+        rows=FRAME_BYTES // 8 // _count,
+    )
+add("frame", "16 Int64 columns, 10% nulls", columns(16, lambda n, seed: with_nulls(numbers(n, pl.Int64, seed), 100, seed + 1000)), rows=FRAME_BYTES // 8 // 16)
+add("frame", "16 Boolean columns", columns(16, lambda n, seed: numbers(n, pl.Boolean, seed)), rows=4 * N)
+add("frame", "16 String 8 bytes columns", columns(16, lambda n, seed: strings(n, 8, seed=seed)), rows=FRAME_BYTES // 8 // 16)
+add("frame", "16 String 40 bytes columns", columns(16, lambda n, seed: strings(n, 40, seed=seed)), rows=FRAME_BYTES // 40 // 16)
+add(
+    "frame",
+    "16 Categorical 8 bytes columns, 100 distinct",
+    columns(16, lambda n, seed: strings(n, 8, distinct=100, seed=seed).cast(pl.Categorical)),
+    rows=FRAME_BYTES // 4 // 16,
+)
 add("frame", "20 columns of mixed dtypes", mixed_frame, rows=N // 5)
+add("frame", "19 columns of mixed dtypes, no categorical", lambda n: mixed_frame(n).drop("category"), rows=N // 5)
 add("frame", "500 columns of 2000 rows", wide_frame, rows=2000)
 add(
     "frame",

@@ -12,13 +12,13 @@ make install
 .venv/bin/python benchmarks/bench.py --exclude Binary
 .venv/bin/python benchmarks/bench.py --case Int64 --case "String 8 bytes"
 .venv/bin/python benchmarks/bench.py --scale 0.01
-.venv/bin/python benchmarks/bench.py --bytes 1e9
+.venv/bin/python benchmarks/bench.py --bytes 1e7
 .venv/bin/python benchmarks/bench.py --list
 ```
 
 `--filter` and `--exclude` match part of a group or a name, `--case` a whole name.
 
-`--scale` multiplies the row counts. `--bytes` sets the size of the data instead: every frame gets as many rows as make it about that many bytes (by polars' `estimated_size`), up to `--max-rows`, a billion unless you say otherwise. With `--bytes 1e9` an Int64 column has 125M rows and an Int8 column a billion. A Boolean column stops at the billion rows, which is 125 MB. Columns of more than 8M rows are made a block at a time, with the values they would have had in one piece.
+`--scale` multiplies the row counts. `--bytes` sets the size of the data instead: every frame gets as many rows as make it about that many bytes (by polars' `estimated_size`), up to `--max-rows`, a billion unless you say otherwise. With `--bytes 1e9` an Int64 column has 125M rows and an Int8 column a billion, and a Boolean column stops at the billion rows, which is 125 MB. Columns of more than 8M rows are made a block at a time, with the values they would have had in one piece.
 
 Making a gigabyte column takes far longer than hashing it. `--data-cache DIR` writes each frame to a file in that directory the first time and reads it back from there after that, in every run, so the builds being compared hash the same bytes laid out the same way. `history.py` does this by itself when it is given `--bytes`, in `benchmarks/.cache/data`. The files are named for the case, the row count and the polars version: delete the directory after changing how a case makes its data.
 
@@ -26,7 +26,7 @@ The output has the time and the throughput in GB/s, which is the size of the fra
 
 Use a release build (`make install`). The debug build is many times slower.
 
-Every case is one frame, and the time is `df.select(hash_xx(pl.all()))` on the in-memory engine: the best of at least three runs, repeated for 0.3 seconds. Most frames have one column of 5M rows, so the time is one thread hashing one column. The cases in the `frame` group have many columns, which polars hashes in parallel.
+No case is more than 200 MB: the throughput is the same at a gigabyte, and a run takes much longer. Every case is one frame, and the time is `df.select(hash_xx(pl.all()))` on the in-memory engine: the best of at least three runs, repeated for 0.3 seconds. Most frames have one column of 5M rows, so the time is one thread hashing one column. The cases in the `frame` group have many columns, which polars hashes in parallel.
 
 The groups:
 
@@ -42,7 +42,7 @@ The groups:
 | categorical | Categorical and Enum with 100 and 100,000 categories |
 | binary | 8 and 40 byte values |
 | nested | Struct and Array |
-| frame | 16 Int64 columns, 20 columns of mixed dtypes, 500 short columns, 20 columns half of them all null |
+| frame | 200 MB of Int64 as 1 to 64 columns, 16 columns of other dtypes, 20 columns of mixed dtypes, 500 short columns, 20 columns half of them all null |
 
 ## The pyarrow hash
 
