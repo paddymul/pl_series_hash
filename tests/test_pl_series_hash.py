@@ -313,6 +313,94 @@ def test_hash_categorical_longer_than_batch():
     assert 10205641141395228901 == hash_sequence(vals, dtype=pl.Categorical)
 
 
+# Binary can hold any byte, so each element is written with its length rather than
+# a separator, and a null is told apart from an empty value by the null mask
+BINARY_NO_NULLS = 14443559152126493409
+BINARY_NULL_AT_1 = 16305436514339160492
+BINARY_EMPTY_AT_1 = 12271996591527045639
+
+
+def test_hash_binary_null_positions():
+    assert BINARY_NO_NULLS == hash_sequence([b"a", b"bc", b"", b"def"], pl.Binary)
+    assert BINARY_NULL_AT_1 == hash_sequence([b"a", None, b"", b"def"], pl.Binary)
+    assert BINARY_EMPTY_AT_1 == hash_sequence([b"a", b"", b"", b"def"], pl.Binary)
+
+    all_hashes = [BINARY_NO_NULLS, BINARY_NULL_AT_1, BINARY_EMPTY_AT_1]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+BINARY_AB_C = 9277853937060587018
+BINARY_A_BC = 9532657290561482184
+BINARY_SEPARATOR_BYTES_1 = 1881370505868128765
+BINARY_SEPARATOR_BYTES_2 = 18274685028134772145
+
+
+def test_hash_binary_element_boundaries():
+    # the same bytes split in a different place, including the bytes 128 and 129
+    # that the string hash uses as separators
+    assert BINARY_AB_C == hash_sequence([b"ab", b"c"], pl.Binary)
+    assert BINARY_A_BC == hash_sequence([b"a", b"bc"], pl.Binary)
+    assert BINARY_SEPARATOR_BYTES_1 == hash_sequence([b"a\x80", b"b"], pl.Binary)
+    assert BINARY_SEPARATOR_BYTES_2 == hash_sequence([b"a", b"\x80b"], pl.Binary)
+
+    all_hashes = [
+        BINARY_AB_C,
+        BINARY_A_BC,
+        BINARY_SEPARATOR_BYTES_1,
+        BINARY_SEPARATOR_BYTES_2,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+def test_hash_binary_all_byte_values():
+    assert 2616601765965212077 == hash_sequence([bytes(range(256))], pl.Binary)
+
+
+def test_hash_binary_differs_from_string():
+    # verify that the same bytes as a different type result in a different hash
+    assert hash_sequence(["a", "bc", "", "def"]) != BINARY_NO_NULLS
+
+
+def test_hash_binary_longer_than_batch():
+    vals = [b"x" * 40000, b"y", None, b"z" * 20000]
+    assert 2763198559318805829 == hash_sequence(vals, pl.Binary)
+
+
+def test_hash_binary_large():
+    vals = [None if i % 11 == 0 else f"value_{i % 997}".encode() * (1 + i % 5) for i in range(5000)]
+    assert 12212235551610365331 == hash_sequence(vals, pl.Binary)
+
+
+BINARY_CHUNKS = 1935248635943729345
+
+
+def test_hash_binary_chunks_same_as_whole():
+    parts = [
+        pl.Series([b"a", None, b"bc"], dtype=pl.Binary),
+        pl.Series([b"", b"def"], dtype=pl.Binary),
+        pl.Series([None], dtype=pl.Binary),
+        pl.Series([b"ghij", b"k", b""], dtype=pl.Binary),
+    ]
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == len(parts)
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == BINARY_CHUNKS
+    assert hash_series(whole) == BINARY_CHUNKS
+
+
+@pytest.mark.parametrize("offset", [0, 1, 3, 8, 9, 64, 67])
+@pytest.mark.parametrize("length", [1, 7, 8, 9, 63, 64, 65, 129])
+def test_hash_binary_sliced_series_same_as_fresh(offset, length):
+    # a slice shares the buffers of the original, including the null mask, with
+    # a bit offset into it
+    vals = [None if i % 3 == 0 else bytes([i % 256]) * (i % 4) for i in range(300)]
+    sliced = pl.Series(vals, dtype=pl.Binary).slice(offset, length)
+    fresh = pl.Series(sliced.to_list(), dtype=pl.Binary)
+    assert len(sliced) == length
+    assert hash_series(sliced) == hash_series(fresh)
+
+
 def test_hash_large_same_across_chunks():
     whole = pl.Series(list(range(3000)), dtype=pl.Int64)
     chunked = pl.concat([whole[:1000], whole[1000:1024], whole[1024:]], rechunk=False)

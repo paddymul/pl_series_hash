@@ -69,6 +69,8 @@ The following polars Rust datatypes are supported
 * Float32
 * Float64
 * String
+* Binary
+* BinaryOffset
 * Date
 * Datetime
 * Duration
@@ -81,10 +83,6 @@ The following polars Rust datatypes are supported
 * Struct
 
 ## Unsupported datatypes
-
-### Planned
-Binary
-BinaryOffset
 
 ### Not planned
 Object - Summary stats on objects are useless and these columns rarely show up.  I will probably skip
@@ -109,6 +107,14 @@ Last I write out the nulls.  If there are no nulls this is a single `0` byte.  O
 Date, Datetime, Duration and Time are hashed as the integers polars stores them as.  Datetime and Duration also write their time unit as one byte straight after the type identifier (`0` nanoseconds, `1` microseconds, `2` milliseconds), because the same integers are a different length of time in each unit.  Datetime then writes its time zone: `0` for none, otherwise `1`, the length of the zone name (u64) and the name, because the same integers are a different instant in each zone.
 
 Int128 values are 16 bytes each.  Decimal is hashed as the Int128 integers polars stores, which are the number scaled by 10 to the power of the scale.  It writes its precision and then its scale, one byte each, straight after the type identifier (the precision is `0` when there isn't one), because the same integers are a different number at a different scale.
+
+### Binary columns
+
+Next I write out the length of the series (u64).
+
+Then for each element I write its length in bytes (u64) and then its bytes.  A binary value can hold any byte, so there is no byte to use as a separator the way strings do.  A null is written as a length of 0 and no bytes.
+
+Last I write out the nulls in the same way as for numeric columns, which is how a null is told apart from an empty value.  BinaryOffset is hashed the same way with its own type identifier.
 
 ### String, categorical and enum columns
 
