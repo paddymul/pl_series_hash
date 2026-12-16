@@ -1,4 +1,5 @@
 #![allow(clippy::unused_unit)]
+use std::borrow::Cow;
 use std::hash::Hasher;
 
 use polars::prelude::*;
@@ -193,6 +194,25 @@ fn write_validity_mask(hasher: &mut XxHash64, null_count: usize, chunks: &[Chunk
     packer.finish(hasher);
 }
 
+// The values as the bytes that are hashed, which are little endian. On a little
+// endian machine that is the memory the values are already in.
+fn le_bytes<N: NativeType>(values: &[N]) -> Cow<'_, [u8]> {
+    if cfg!(target_endian = "little") {
+        Cow::Borrowed(bytemuck::cast_slice(values))
+    } else {
+        let mut bytes = Vec::with_capacity(std::mem::size_of_val(values));
+        for val in values {
+            bytes.extend_from_slice(val.to_le_bytes().as_ref());
+        }
+        Cow::Owned(bytes)
+    }
+}
+
+// The validity mask of a chunk, if any of the chunk is null.
+fn chunk_nulls<N: NativeType>(arr: &PrimitiveArray<N>) -> Option<&Bitmap> {
+    arr.validity().filter(|validity| validity.unset_bits() > 0)
+}
+
 fn hash_primitive<N: NativeType>(
     type_id: u8,
     // written after the type id, for what the values mean beyond their dtype
@@ -212,33 +232,34 @@ fn hash_primitive<N: NativeType>(
         return hasher.finish();
     }
 
-    // no bigger than the longest chunk needs: arrays hash one short series per
-    // row, and zeroing a whole batch for each of them costs more than the hash
-    let longest_chunk = chunks.iter().map(|arr| arr.len()).max().unwrap_or(0);
+    // Only a chunk with nulls is copied, to write 0 over them. The buffer is
+    // no bigger than the longest of those needs: arrays hash one short series
+    // per row, and zeroing a whole batch for each of them costs more than the
+    // hash
+    let longest_chunk = chunks
+        .iter()
+        .filter(|arr| chunk_nulls(arr).is_some())
+        .map(|arr| arr.len())
+        .max()
+        .unwrap_or(0);
     let mut buf = vec![0u8; per_batch.min(longest_chunk) * width];
     for arr in chunks {
         let values = arr.values().as_slice();
-        match arr.validity() {
-            None => {
-                for batch in values.chunks(per_batch) {
-                    let out = &mut buf[..std::mem::size_of_val(batch)];
-                    for (dst, val) in out.chunks_exact_mut(width).zip(batch) {
-                        dst.copy_from_slice(val.to_le_bytes().as_ref());
-                    }
-                    hasher.write(out);
-                }
-            },
+        match chunk_nulls(arr) {
+            None => hasher.write(&le_bytes(values)),
             Some(validity) => {
-                let mut is_valid = validity.iter();
+                // The mask is read 64 elements at a time. A batch is a whole
+                // number of words, so only the last word of a chunk is short,
+                // and that one is the remainder.
+                let mut words = validity.chunks::<u64>();
                 for batch in values.chunks(per_batch) {
                     let out = &mut buf[..std::mem::size_of_val(batch)];
-                    for ((dst, val), valid) in out
-                        .chunks_exact_mut(width)
-                        .zip(batch)
-                        .zip(is_valid.by_ref())
-                    {
-                        let val = if valid { *val } else { N::default() };
-                        dst.copy_from_slice(val.to_le_bytes().as_ref());
+                    for (dst, vals) in out.chunks_mut(64 * width).zip(batch.chunks(64)) {
+                        let word = match vals.len() {
+                            64 => words.next().unwrap(),
+                            _ => words.remainder(),
+                        };
+                        write_zeroing_nulls(dst, vals, word.to_le());
                     }
                     hasher.write(out);
                 }
@@ -249,6 +270,41 @@ fn hash_primitive<N: NativeType>(
     let validity: Vec<ChunkValidity> = chunks.iter().map(|a| (a.len(), a.validity())).collect();
     write_validity_mask(&mut hasher, null_count, &validity);
     hasher.finish()
+}
+
+// Writes up to 64 values, little endian, with 0 in place of the nulls. Bit i of
+// the word is set when value i is not null. Whichever there are fewer of is
+// handled one at a time: the nulls are zeroed after a straight copy of all of
+// the values, or the values that aren't null are copied into zeros. Either way
+// the per element work is a loop over the set bits of a word, not a branch on
+// every element.
+#[inline]
+fn write_zeroing_nulls<N: NativeType>(dst: &mut [u8], vals: &[N], word: u64) {
+    let width = std::mem::size_of::<N>();
+    let in_use = if vals.len() < 64 {
+        (1u64 << vals.len()) - 1
+    } else {
+        u64::MAX
+    };
+    let mut nulls = !word & in_use;
+    if nulls.count_ones() as usize * 2 <= vals.len() {
+        for (out, val) in dst.chunks_exact_mut(width).zip(vals) {
+            out.copy_from_slice(val.to_le_bytes().as_ref());
+        }
+        while nulls != 0 {
+            let i = nulls.trailing_zeros() as usize;
+            dst[i * width..(i + 1) * width].fill(0);
+            nulls &= nulls - 1;
+        }
+    } else {
+        dst.fill(0);
+        let mut valid = word & in_use;
+        while valid != 0 {
+            let i = valid.trailing_zeros() as usize;
+            dst[i * width..(i + 1) * width].copy_from_slice(vals[i].to_le_bytes().as_ref());
+            valid &= valid - 1;
+        }
+    }
 }
 
 macro_rules! hash_func {
@@ -531,6 +587,53 @@ fn hash_string_chunked(cb: &StringChunked) -> u64 {
     hasher.finish()
 }
 
+// Binary can hold any byte, so unlike a string there is no byte to use as a
+// separator. Each element is written as its length (u64) and then its bytes, a
+// null as a length of 0, and then the null mask tells a null from an empty value.
+fn hash_binary_values<'a>(
+    type_id: u8,
+    len: usize,
+    null_count: usize,
+    values: impl Iterator<Item = Option<&'a [u8]>>,
+    validity: &[ChunkValidity],
+) -> u64 {
+    let mut hasher = XxHash64::with_seed(SEED);
+    hasher.write(&hardcode_bytes(type_id));
+    hasher.write(&(len as u64).to_le_bytes());
+
+    let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
+    for val in values {
+        let val = val.unwrap_or(&[]);
+        buf.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        if val.len() >= BATCH_SIZE {
+            // too big to copy through the buffer
+            hasher.write(&buf);
+            buf.clear();
+            hasher.write(val);
+        } else {
+            buf.extend_from_slice(val);
+            if buf.len() >= BATCH_SIZE {
+                hasher.write(&buf);
+                buf.clear();
+            }
+        }
+    }
+    hasher.write(&buf);
+
+    write_validity_mask(&mut hasher, null_count, validity);
+    hasher.finish()
+}
+
+fn hash_binary_chunked(cb: &BinaryChunked) -> u64 {
+    let validity: Vec<ChunkValidity> = cb.downcast_iter().map(|a| (a.len(), a.validity())).collect();
+    hash_binary_values(22, cb.len(), cb.null_count(), cb.iter(), &validity)
+}
+
+fn hash_binary_offset_chunked(cb: &BinaryOffsetChunked) -> u64 {
+    let validity: Vec<ChunkValidity> = cb.downcast_iter().map(|a| (a.len(), a.validity())).collect();
+    hash_binary_values(23, cb.len(), cb.null_count(), cb.iter(), &validity)
+}
+
 fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(12));
@@ -717,8 +820,8 @@ fn hash_single_series(s:&Series) -> Option<u64> {
 
         DataType::String => Some(hash_string_chunked(s.str().ok()?)),
 
-        //Binary
-        //BinaryOffset
+        DataType::Binary => Some(hash_binary_chunked(s.binary().ok()?)),
+        DataType::BinaryOffset => Some(hash_binary_offset_chunked(s.binary_offset().ok()?)),
 
         DataType::Date => Some(hash_date_chunked(s.date().ok()?)),
         DataType::Datetime(_, _) => Some(hash_datetime_chunked(s.datetime().ok()?)),

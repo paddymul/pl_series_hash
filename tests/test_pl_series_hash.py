@@ -313,6 +313,94 @@ def test_hash_categorical_longer_than_batch():
     assert 10205641141395228901 == hash_sequence(vals, dtype=pl.Categorical)
 
 
+# Binary can hold any byte, so each element is written with its length rather than
+# a separator, and a null is told apart from an empty value by the null mask
+BINARY_NO_NULLS = 14443559152126493409
+BINARY_NULL_AT_1 = 16305436514339160492
+BINARY_EMPTY_AT_1 = 12271996591527045639
+
+
+def test_hash_binary_null_positions():
+    assert BINARY_NO_NULLS == hash_sequence([b"a", b"bc", b"", b"def"], pl.Binary)
+    assert BINARY_NULL_AT_1 == hash_sequence([b"a", None, b"", b"def"], pl.Binary)
+    assert BINARY_EMPTY_AT_1 == hash_sequence([b"a", b"", b"", b"def"], pl.Binary)
+
+    all_hashes = [BINARY_NO_NULLS, BINARY_NULL_AT_1, BINARY_EMPTY_AT_1]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+BINARY_AB_C = 9277853937060587018
+BINARY_A_BC = 9532657290561482184
+BINARY_SEPARATOR_BYTES_1 = 1881370505868128765
+BINARY_SEPARATOR_BYTES_2 = 18274685028134772145
+
+
+def test_hash_binary_element_boundaries():
+    # the same bytes split in a different place, including the bytes 128 and 129
+    # that the string hash uses as separators
+    assert BINARY_AB_C == hash_sequence([b"ab", b"c"], pl.Binary)
+    assert BINARY_A_BC == hash_sequence([b"a", b"bc"], pl.Binary)
+    assert BINARY_SEPARATOR_BYTES_1 == hash_sequence([b"a\x80", b"b"], pl.Binary)
+    assert BINARY_SEPARATOR_BYTES_2 == hash_sequence([b"a", b"\x80b"], pl.Binary)
+
+    all_hashes = [
+        BINARY_AB_C,
+        BINARY_A_BC,
+        BINARY_SEPARATOR_BYTES_1,
+        BINARY_SEPARATOR_BYTES_2,
+    ]
+    assert len(set(all_hashes)) == len(all_hashes)
+
+
+def test_hash_binary_all_byte_values():
+    assert 2616601765965212077 == hash_sequence([bytes(range(256))], pl.Binary)
+
+
+def test_hash_binary_differs_from_string():
+    # verify that the same bytes as a different type result in a different hash
+    assert hash_sequence(["a", "bc", "", "def"]) != BINARY_NO_NULLS
+
+
+def test_hash_binary_longer_than_batch():
+    vals = [b"x" * 40000, b"y", None, b"z" * 20000]
+    assert 2763198559318805829 == hash_sequence(vals, pl.Binary)
+
+
+def test_hash_binary_large():
+    vals = [None if i % 11 == 0 else f"value_{i % 997}".encode() * (1 + i % 5) for i in range(5000)]
+    assert 12212235551610365331 == hash_sequence(vals, pl.Binary)
+
+
+BINARY_CHUNKS = 1935248635943729345
+
+
+def test_hash_binary_chunks_same_as_whole():
+    parts = [
+        pl.Series([b"a", None, b"bc"], dtype=pl.Binary),
+        pl.Series([b"", b"def"], dtype=pl.Binary),
+        pl.Series([None], dtype=pl.Binary),
+        pl.Series([b"ghij", b"k", b""], dtype=pl.Binary),
+    ]
+    chunked = pl.concat(parts, rechunk=False)
+    whole = chunked.rechunk()
+    assert chunked.n_chunks() == len(parts)
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == BINARY_CHUNKS
+    assert hash_series(whole) == BINARY_CHUNKS
+
+
+@pytest.mark.parametrize("offset", [0, 1, 3, 8, 9, 64, 67])
+@pytest.mark.parametrize("length", [1, 7, 8, 9, 63, 64, 65, 129])
+def test_hash_binary_sliced_series_same_as_fresh(offset, length):
+    # a slice shares the buffers of the original, including the null mask, with
+    # a bit offset into it
+    vals = [None if i % 3 == 0 else bytes([i % 256]) * (i % 4) for i in range(300)]
+    sliced = pl.Series(vals, dtype=pl.Binary).slice(offset, length)
+    fresh = pl.Series(sliced.to_list(), dtype=pl.Binary)
+    assert len(sliced) == length
+    assert hash_series(sliced) == hash_series(fresh)
+
+
 def test_hash_large_same_across_chunks():
     whole = pl.Series(list(range(3000)), dtype=pl.Int64)
     chunked = pl.concat([whole[:1000], whole[1000:1024], whole[1024:]], rechunk=False)
@@ -984,6 +1072,32 @@ def test_hash_long_chunks_same_as_whole(dtype):
     assert hash_series(chunked) == hash_series(whole)
 
 
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Datetime("us"), INT128], ids=str)
+@pytest.mark.parametrize("length", [1, 63, 64, 65, 2048, 40_000])
+def test_hash_null_mask_with_no_nulls_same_as_no_mask(dtype, length):
+    # a slice keeps the null mask of the series it was cut from, even when it
+    # leaves all of the nulls behind
+    vals = [i % 100 for i in range(length)]
+    with_mask = pl.Series([None] + vals, dtype=dtype).slice(1)
+    no_mask = pl.Series(vals, dtype=dtype)
+    assert with_mask.null_count() == 0
+    assert hash_series(with_mask) == hash_series(no_mask)
+
+
+def test_hash_chunks_with_nulls_between_chunks_without():
+    # chunks with no mask, a mask with nulls and a mask with none, each longer
+    # than a 16KB batch of int64s
+    vals = [i % 1000 for i in range(3000)]
+    no_mask = pl.Series(vals, dtype=pl.Int64)
+    nulls = pl.Series([None if i % 7 == 0 else v for i, v in enumerate(vals)], dtype=pl.Int64)
+    mask_no_nulls = pl.Series([None] + vals, dtype=pl.Int64).slice(1)
+    chunked = pl.concat([no_mask, nulls, mask_no_nulls, nulls, no_mask], rechunk=False)
+    whole = pl.Series(chunked.to_list(), dtype=pl.Int64)
+    assert chunked.n_chunks() == 5
+    assert whole.n_chunks() == 1
+    assert hash_series(chunked) == hash_series(whole)
+
+
 def test_hash_chunk_boundary_moves_nothing():
     # the same 20 values split at every possible place
     vals = [None if i % 3 == 0 else i for i in range(20)]
@@ -1029,6 +1143,89 @@ def test_hash_ignores_values_under_nulls():
     dirty_f = pl.Series([1.5, 123.0, 3.5], dtype=pl.Float64).scatter([1], None)
     assert hash_series(clean_f) == F64_NULL_AT_1
     assert hash_series(dirty_f) == F64_NULL_AT_1
+
+
+def can_scatter_int128() -> bool:
+    if not hasattr(pl, "Int128"):
+        return False
+    try:
+        pl.Series([1], dtype=pl.Int128).scatter([0], None)
+    except pl.exceptions.ComputeError:
+        return False
+    return True
+
+
+# polars 1.31 has Int128 but can't scatter into a series of it
+INT128_SCATTER = pytest.param(
+    getattr(pl, "Int128", None),
+    id="Int128",
+    marks=pytest.mark.skipif(not can_scatter_int128(), reason="this polars can't scatter into Int128"),
+)
+
+# is the element at i null
+NULL_PATTERNS = {
+    "every other word null": lambda i: (i // 64) % 2 == 1,
+    "one null in every word": lambda i: i % 64 == 17,
+    "one value in every word": lambda i: i % 64 != 17,
+    "one in three null": lambda i: i % 3 == 0,
+    "two in three null": lambda i: i % 3 != 0,
+}
+
+NULL_PATTERN_HASHES = {
+    ("Int8", 200, "every other word null"): 8353087751818440679,
+    ("Int8", 200, "one null in every word"): 43448406573150659,
+    ("Int8", 200, "one value in every word"): 775722514018682307,
+    ("Int8", 200, "one in three null"): 2563714747039761724,
+    ("Int8", 200, "two in three null"): 13664418111494243000,
+    ("Int8", 2118, "every other word null"): 15099295693852945765,
+    ("Int8", 2118, "one null in every word"): 3995842019772648589,
+    ("Int8", 2118, "one value in every word"): 11053700670229728124,
+    ("Int8", 2118, "one in three null"): 15663908586020570681,
+    ("Int8", 2118, "two in three null"): 3392194668828792820,
+    ("Int64", 200, "every other word null"): 7532977543142736324,
+    ("Int64", 200, "one null in every word"): 17702950931266658262,
+    ("Int64", 200, "one value in every word"): 3948640763049006087,
+    ("Int64", 200, "one in three null"): 9115009675077188122,
+    ("Int64", 200, "two in three null"): 1816143020527173260,
+    ("Int64", 2118, "every other word null"): 7016292547164672934,
+    ("Int64", 2118, "one null in every word"): 3734768267270731102,
+    ("Int64", 2118, "one value in every word"): 14565859495370403245,
+    ("Int64", 2118, "one in three null"): 520711909648829756,
+    ("Int64", 2118, "two in three null"): 179683457115428667,
+}
+
+
+@pytest.mark.parametrize("pattern", NULL_PATTERNS)
+@pytest.mark.parametrize("length", [200, 2118])
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64], ids=str)
+def test_hash_null_patterns(dtype, length, pattern):
+    # The null mask is read 64 elements at a time. 200 elements is three words
+    # and a tail of 8, 2118 is a 16KB batch of int64s, a word and a tail of 6.
+    # The patterns have words that are all null, all valid, mostly null and
+    # mostly valid
+    is_null = NULL_PATTERNS[pattern]
+    ser = pl.Series([None if is_null(i) else i % 100 + 1 for i in range(length)], dtype=dtype)
+    assert hash_series(ser) == NULL_PATTERN_HASHES[(str(dtype), length, pattern)]
+
+
+@pytest.mark.parametrize("pattern", NULL_PATTERNS)
+@pytest.mark.parametrize("length", [63, 64, 65, 200, 2118])
+@pytest.mark.parametrize(
+    "dtype",
+    [pl.Int8, pl.UInt16, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Datetime("us"), INT128_SCATTER],
+    ids=str,
+)
+def test_hash_null_patterns_ignore_values_under_nulls(dtype, length, pattern):
+    # scatter leaves the old value underneath a null
+    is_null = NULL_PATTERNS[pattern]
+    vals = [i % 100 + 1 for i in range(length)]
+    nulls = [i for i in range(length) if is_null(i)]
+    clean = pl.Series([None if is_null(i) else v for i, v in enumerate(vals)], dtype=dtype)
+    dirty = pl.Series(vals, dtype=dtype).scatter(nulls, None)
+    assert dirty.null_count() == len(nulls)
+    assert hash_series(dirty) == hash_series(clean)
+    # 3 bits into the mask
+    assert hash_series(dirty.slice(3)) == hash_series(pl.Series(clean.to_list()[3:], dtype=dtype))
 
 
 BOOL_LONG_NULLS = 14390724850408939813
