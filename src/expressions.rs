@@ -638,6 +638,57 @@ fn hash_string_chunked(cb: &StringChunked) -> u64 {
     hasher.finish()
 }
 
+// Binary can hold any byte, so unlike a string there is no byte to use as a
+// separator. Each element is written as its length (u64) and then its bytes, a
+// null as a length of 0, and then the null mask tells a null from an empty value.
+fn hash_binary_values<'a>(
+    type_id: u8,
+    len: usize,
+    null_count: usize,
+    values: impl Iterator<Item = Option<&'a [u8]>>,
+    validity: &[ChunkValidity],
+) -> u64 {
+    let mut hasher = new_hasher();
+    hasher.write(&hardcode_bytes(type_id));
+    hasher.write(&(len as u64).to_le_bytes());
+    if all_null(len, null_count) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
+
+    let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
+    for val in values {
+        let val = val.unwrap_or(&[]);
+        buf.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        if val.len() >= BATCH_SIZE {
+            // too big to copy through the buffer
+            hasher.write(&buf);
+            buf.clear();
+            hasher.write(val);
+        } else {
+            buf.extend_from_slice(val);
+            if buf.len() >= BATCH_SIZE {
+                hasher.write(&buf);
+                buf.clear();
+            }
+        }
+    }
+    hasher.write(&buf);
+
+    write_validity_mask(&mut hasher, null_count, validity);
+    hasher.finish()
+}
+
+fn hash_binary_chunked(cb: &BinaryChunked) -> u64 {
+    let validity: Vec<ChunkValidity> = cb.downcast_iter().map(|a| (a.len(), a.validity())).collect();
+    hash_binary_values(22, cb.len(), cb.null_count(), cb.iter(), &validity)
+}
+
+fn hash_binary_offset_chunked(cb: &BinaryOffsetChunked) -> u64 {
+    let validity: Vec<ChunkValidity> = cb.downcast_iter().map(|a| (a.len(), a.validity())).collect();
+    hash_binary_values(23, cb.len(), cb.null_count(), cb.iter(), &validity)
+}
+
 fn hash_bool_chunked(cb: &BooleanChunked) -> u64 {
     let mut hasher = new_hasher();
     hasher.write(&hardcode_bytes(12));
@@ -794,7 +845,7 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
 // way any other series of nothing but nulls is.
 fn hash_null_series(s: &Series) -> Option<u64> {
     let mut hasher = new_hasher();
-    hasher.write(&hardcode_bytes(24));
+    hasher.write(&hardcode_bytes(26));
     hasher.write(&(s.len() as u64).to_le_bytes());
     hasher.write(&[if s.is_empty() { 0 } else { ALL_NULL }]);
     Some(hasher.finish())
@@ -824,8 +875,8 @@ fn hash_single_series(s:&Series) -> Option<u64> {
 
         DataType::String => Some(hash_string_chunked(s.str().ok()?)),
 
-        //Binary
-        //BinaryOffset
+        DataType::Binary => Some(hash_binary_chunked(s.binary().ok()?)),
+        DataType::BinaryOffset => Some(hash_binary_offset_chunked(s.binary_offset().ok()?)),
 
         DataType::Date => Some(hash_date_chunked(s.date().ok()?)),
         DataType::Datetime(_, _) => Some(hash_datetime_chunked(s.datetime().ok()?)),
