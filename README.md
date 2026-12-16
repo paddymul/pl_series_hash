@@ -60,6 +60,8 @@ Hash values are stable across chunking and platforms: a series hashes the same h
 
 0.4.0 changes the byte stream for String, Categorical and Enum columns. They are now hashed as a 16 byte record for every element followed by the null mask (the old stream was the bytes of each string followed by a separator), so hashes for those dtypes differ from the ones produced by 0.3.x. Struct and Array hashes also differ when they hold strings, categoricals or enums.
 
+0.4.0 also changes the hash of every column that is nothing but nulls, whatever its dtype. It is now hashed as its type and its length (the old stream wrote a zero for every element and then the null mask). Null columns are hashed the same way, so their hash now depends on their length (it used to be 0 for every Null column). Struct and Array hashes differ when a field or a row is entirely null.
+
 A String column hashes the same however polars has laid its strings out in memory: read from a parquet file, sliced, filtered or built in python.
 
 ## Supported column types
@@ -141,6 +143,14 @@ Last I write out the nulls, the same way as for numeric columns.  This is how a 
 The record is the 16 byte view polars already keeps for every string, with the place a long string is stored swapped for a hash of the string.  A run of short strings with no nulls is hashed straight out of the memory polars keeps them in.  When many elements share one copy of a long string, which is how polars reads a parquet dictionary page, the string is hashed once.
 
 Categoricals and enums write the record of the string each element stands for, so the hash doesn't depend on the order of the categories.  They have their own type identifier, so a categorical doesn't hash the same as a String column with the same values.
+
+### Columns of nothing but nulls
+
+A series with at least one element, all of them null, is written as its type identifier, the length of the series (u64) and a single `2` byte.  There are no values and no null mask.  The `2` is where the values would start, and it takes the place of the `0` or `1` that comes before a null mask.  The time unit and time zone of a Datetime, the time unit of a Duration and the precision and scale of a Decimal are still written after the type identifier.
+
+polars keeps the number of nulls in a series, so finding out that a series is entirely null costs nothing, and hashing one takes the same time whatever its length.
+
+A Null column is always entirely null, so this is how it is hashed.  A series with no elements has no nulls and is hashed like any other series without them.
 
 ### Structs and arrays
 
