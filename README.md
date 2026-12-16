@@ -166,14 +166,13 @@ All of this is then hashed.
 
 This is based very directly on Marco Gorelli's [Polars Plugin Tutorial](https://marcogorelli.github.io/polars-plugins-tutorial/)
 
-to release a new version, first manually bump the version number in `cargo.toml`. Then make a PR with that commit, and merge it to main.
+To release a new version, run the [Bump release](https://github.com/paddymul/pl_series_hash/actions/workflows/release.yml) workflow from main and pick `patch`, `minor` or `major`.  Merge whatever should be in the release to main first.
 
-Finally [draft a new release](https://github.com/paddymul/pl_series_hash/releases/new) on github, using the same tag and name as the cargo.toml version.
+The workflow takes the latest `x.y.z` tag, works out the next version, sets it in `Cargo.toml` and `Cargo.lock`, commits that to main as `bumping to x.y.z`, and tags the commit.  It then starts `publish_to_pypi.yml` on the tag, which builds the wheels and uploads them to PyPI, and creates the GitHub release with generated notes.  The release can be edited afterwards to change its title or notes.
 
-The pypi package is automatically versioned the same as the tag.
-write tags without `v` or other artifacts.  so `0.2.1` not `v0.2.1`.
+The PyPI package takes its version from `Cargo.toml`, so a tag has to point at a commit that already has that version in it.  Tags are written without `v` or other artifacts, so `0.2.1` not `v0.2.1`.
 
-For now, that flow works.  Obviously better workflows can be added to this section.
+If a run fails after the tag was pushed, run the workflow again.  A latest tag with no GitHub release is finished instead of bumped again.
 
 ## Further research
 
