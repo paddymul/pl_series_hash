@@ -28,3 +28,6 @@ run: install
 run-debug: install-debug
 	source .venv/bin/activate && python run.py
 
+
+bench:
+	.venv/bin/python benchmarks/bench.py

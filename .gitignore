@@ -7,3 +7,6 @@ venv
 *.dll
 *.pyd
 
+
+# builds and results of benchmarks/history.py
+benchmarks/.cache
