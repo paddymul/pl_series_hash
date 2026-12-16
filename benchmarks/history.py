@@ -108,6 +108,10 @@ def warn_about_twins(builds: list[Build], dirs: dict[str, Path]) -> None:
             print(f"warning: {build.label} and {twin.label} differ in their Rust source and compiled to the same library", file=sys.stderr)
 
 
+# the columns --pyarrow adds: not builds, but bench.py's other implementations
+PYARROW = ["pyarrow", "to_arrow+pyarrow"]
+
+
 def run_bench(build_dir: Path, out: Path, bench_args: list[str]) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(build_dir)
@@ -186,7 +190,8 @@ def report(results: dict) -> str:
     out = ["# hash_xx by commit", ""]
     out.append(
         f"polars {meta['polars']}, Python {meta['python']}, {meta['machine']}, {meta['threads']} polars threads, "
-        f"row counts times {meta['scale']:g}. Times are milliseconds, the best of {n_rounds} rounds."
+        + (f"every frame about {meta['bytes'] / 1e9:g} GB" if meta.get("bytes") else f"row counts times {meta['scale']:g}")
+        + f". Times are milliseconds, the best of {n_rounds} rounds."
     )
     if spread:
         ordered = sorted(spread)
@@ -197,7 +202,7 @@ def report(results: dict) -> str:
     out += ["", "## Builds", ""]
     for i, build in enumerate(builds):
         same = i > 0 and build.rust == builds[i - 1].rust
-        out.append(f"* `{short[i]}` {build.sha[:7]} {build.subject}" + (" (builds from the same Rust as the one before)" if same else ""))
+        out.append(f"* `{short[i]}` {build.sha[:7]} {build.subject}".replace("  ", " ") + (" (builds from the same Rust as the one before)" if same else ""))
 
     groups: dict[str, list[str]] = {}
     for name, res in cases.items():
@@ -221,14 +226,29 @@ def report(results: dict) -> str:
     rows = []
     for group, names in groups.items():
         for name in names:
-            took = [best[name][label] for label in labels if best[name][label] is not None]
+            # of the builds: the pyarrow columns are not a later version of anything
+            took = [best[name][build.label] for build in builds if build.sha and best[name][build.label] is not None]
             overall = times(took[0] / took[-1]) if len(took) > 1 else "-"
             rows.append([f"{name} ({cases[name]['rows']:,} rows)", *[cell(name, label) for label in labels], overall])
     out += table(["case", *short, "speedup"], rows)
 
+    if all("bytes" in res for res in cases.values()):
+        out += ["", "## Throughput", "", "GB/s: the size polars gives for the frame over the time. A frame of many columns is hashed on many threads.", ""]
+        rows = []
+        for group, names in groups.items():
+            for name in names:
+                row = [f"{name} ({cases[name]['bytes'] / 1e6:,.0f} MB)"]
+                for label in labels:
+                    ms = best[name][label]
+                    row.append(fmt(cases[name]["bytes"] / 1e6 / ms) if ms is not None else cell(name, label))
+                rows.append(row)
+        out += table(["case", *short], rows)
+
     out += ["", "## What each build changed", ""]
     out.append(f"Cases at least {CHANGED:.2f}x faster or slower than with the build before.")
     for i in range(1, len(builds)):
+        if not builds[i].sha:
+            continue
         prev, cur = labels[i - 1], labels[i]
         out += ["", f"### {cur}", ""]
         if builds[i].rust == builds[i - 1].rust:
@@ -260,13 +280,16 @@ def main() -> None:
     parser.add_argument("builds", nargs="*", help="label=revision, or a revision")
     parser.add_argument("--range", help="a git range, of which every first parent commit is built")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--pyarrow", action="store_true", help="add the pyarrow hash of pa_hash.py, with and without the conversion to arrow")
     parser.add_argument("--cache", type=Path, default=HERE / ".cache")
     parser.add_argument("--target-dir", type=Path, help="cargo target directory, default is in the cache")
     parser.add_argument("--out", type=Path, help="write the report here as well as printing it")
     parser.add_argument("--report", type=Path, help="print the report of an earlier run's results.json and stop")
     parser.add_argument("--filter", action="append", default=[], help="passed to bench.py")
     parser.add_argument("--exclude", action="append", default=[], help="passed to bench.py, for dtypes the older builds can't hash")
+    parser.add_argument("--case", action="append", default=[], help="passed to bench.py")
     parser.add_argument("--scale", type=float, help="passed to bench.py")
+    parser.add_argument("--bytes", type=float, help="passed to bench.py")
     parser.add_argument("--min-seconds", type=float, help="passed to bench.py")
     args = parser.parse_args()
 
@@ -290,19 +313,33 @@ def main() -> None:
             bench_args += ["--filter", pattern]
         for pattern in args.exclude:
             bench_args += ["--exclude", pattern]
+        for name in args.case:
+            bench_args += ["--case", name]
         if args.scale is not None:
             bench_args += ["--scale", str(args.scale)]
+        if args.bytes is not None:
+            bench_args += ["--bytes", str(args.bytes)]
         if args.min_seconds is not None:
             bench_args += ["--min-seconds", str(args.min_seconds)]
+
+        if args.bytes is not None:
+            # big frames are made once and read back by every build
+            bench_args += ["--data-cache", str(args.cache / "data")]
 
         args.cache.mkdir(parents=True, exist_ok=True)
         dirs = {build.label: compile_build(build, args.cache, args.target_dir or args.cache / "target") for build in builds}
         warn_about_twins(builds, dirs)
+        if args.pyarrow:
+            for impl in PYARROW:
+                # it doesn't use the plugin, and is run with the last build on the path
+                dirs[impl] = dirs[builds[-1].label]
+                builds.append(Build(impl, "", f"pa_hash.py with bench.py --impl {impl}", impl))
         results: dict = {"builds": [asdict(build) for build in builds], "runs": {build.label: [] for build in builds}}
         for rnd in range(args.rounds):
             for build in builds if rnd % 2 == 0 else reversed(builds):
                 print(f"round {rnd + 1} of {args.rounds}: {build.label}", file=sys.stderr)
-                run = run_bench(dirs[build.label], args.cache / "run.json", bench_args)
+                impl_args = ["--impl", build.label] if not build.sha else []
+                run = run_bench(dirs[build.label], args.cache / "run.json", bench_args + impl_args)
                 results["runs"][build.label].append(run)
                 (args.cache / "results.json").write_text(json.dumps(results))
         text = report(results)
