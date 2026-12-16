@@ -3,6 +3,7 @@
     .venv/bin/python benchmarks/history.py --range 2a61dc9^..main
     .venv/bin/python benchmarks/history.py --range 2a61dc9^..main "#32 xxh3=origin/perf/xxh3-outer-hash"
     .venv/bin/python benchmarks/history.py old=v0.3.0 new=HEAD --filter String
+    .venv/bin/python benchmarks/history.py now=main --stats
     .venv/bin/python benchmarks/history.py --report benchmarks/.cache/results.json
 
 --range takes the first parent commits of a git range, oldest first. On main
@@ -199,7 +200,7 @@ def report(results: dict) -> str:
             f"Between rounds the same build and case differ by {(statistics.median(ordered) - 1) * 100:.0f}% at the median "
             f"and {(ordered[int(len(ordered) * 0.95)] - 1) * 100:.0f}% at the 95th percentile."
         )
-    out += ["", "## Builds", ""]
+    out += ["", "## Columns", ""]
     for i, build in enumerate(builds):
         same = i > 0 and build.rust == builds[i - 1].rust
         out.append(f"* `{short[i]}` {build.sha[:7]} {build.subject}".replace("  ", " ") + (" (builds from the same Rust as the one before)" if same else ""))
@@ -208,19 +209,41 @@ def report(results: dict) -> str:
     for name, res in cases.items():
         groups.setdefault(res["group"], []).append(name)
 
+    # the columns that are builds, and the ones that are something else timed on the same frames
+    real = [i for i, build in enumerate(builds) if build.sha]
+    others = [i for i, build in enumerate(builds) if not build.sha]
+
     out += ["", f"## Speedup over {short[0]} by group", ""]
     out.append("Geometric mean over the cases every build can hash. The number of cases is in brackets.")
     out.append("")
     rows = []
     for group, names in groups.items():
-        common = [name for name in names if all(best[name][label] is not None for label in labels)]
+        common = [name for name in names if all(best[name][labels[i]] is not None for i in real)]
         if not common:
             continue
         row = [f"{group} ({len(common)})"]
-        for label in labels:
-            row.append(times(geomean([best[name][labels[0]] / best[name][label] for name in common])))  # type: ignore[operator]
+        for i in real:
+            row.append(times(geomean([best[name][labels[0]] / best[name][labels[i]] for name in common])))  # type: ignore[operator]
         rows.append(row)
-    out += table(["group", *short], rows)
+    out += table(["group", *[short[i] for i in real]], rows)
+
+    if others:
+        last = labels[real[-1]]
+        out += ["", f"## Next to hash_xx at {short[real[-1]]}", ""]
+        out.append(f"How many times as long each of the others takes as hash_xx at {short[real[-1]]} on the same frame. Below 1 it is quicker than the hash.")
+        out.append("")
+        rows = []
+        for group, names in groups.items():
+            for name in names:
+                base = best[name][last]
+                if base is None:
+                    continue
+                row = [f"{name} ({fmt(base)} ms)"]
+                for i in others:
+                    other = best[name][labels[i]]
+                    row.append("-" if other is None else f"{other / base:.2g}" if other / base < 100 else f"{other / base:,.0f}")
+                rows.append(row)
+        out += table(["case (hash_xx)", *[short[i] for i in others]], rows)
 
     out += ["", "## Every case", "", "The last column is the first build that can hash the case over the last one.", ""]
     rows = []
@@ -281,6 +304,7 @@ def main() -> None:
     parser.add_argument("--range", help="a git range, of which every first parent commit is built")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--pyarrow", action="store_true", help="add the pyarrow hash of pa_hash.py, with and without the conversion to arrow")
+    parser.add_argument("--stats", nargs="?", const="all", metavar="NAMES", help="add polars' own statistics over the same frames: all of bench.py --list-stats, or the ones named, separated by commas")
     parser.add_argument("--cache", type=Path, default=HERE / ".cache")
     parser.add_argument("--target-dir", type=Path, help="cargo target directory, default is in the cache")
     parser.add_argument("--out", type=Path, help="write the report here as well as printing it")
@@ -303,8 +327,8 @@ def main() -> None:
         for spec in args.builds:
             label, _, revision = spec.rpartition("=")
             builds.append(make_build(revision, label or None))
-        if len(builds) < 2:
-            parser.error("name at least two builds")
+        if len(builds) < 2 and not (builds and (args.pyarrow or args.stats)):
+            parser.error("name at least two builds, or one with --pyarrow or --stats")
         if len({build.label for build in builds}) < len(builds):
             parser.error("two builds have the same label")
 
@@ -329,11 +353,22 @@ def main() -> None:
         args.cache.mkdir(parents=True, exist_ok=True)
         dirs = {build.label: compile_build(build, args.cache, args.target_dir or args.cache / "target") for build in builds}
         warn_about_twins(builds, dirs)
+        # the columns that aren't builds don't use the plugin, and are run with the last build on the path
+        last_dir = dirs[builds[-1].label]
         if args.pyarrow:
             for impl in PYARROW:
-                # it doesn't use the plugin, and is run with the last build on the path
-                dirs[impl] = dirs[builds[-1].label]
+                dirs[impl] = last_dir
                 builds.append(Build(impl, "", f"pa_hash.py with bench.py --impl {impl}", impl))
+        if args.stats:
+            known = subprocess.run(
+                [sys.executable, str(HERE / "bench.py"), "--list-stats"], env={**os.environ, "PYTHONPATH": str(last_dir)}, capture_output=True, text=True, check=True
+            ).stdout.split()
+            wanted = known if args.stats == "all" else args.stats.split(",")
+            if set(wanted) - set(known):
+                parser.error(f"bench.py has no statistic called {sorted(set(wanted) - set(known))}, it has {', '.join(known)}")
+            for impl in wanted:
+                dirs[impl] = last_dir
+                builds.append(Build(impl, "", f"polars' {impl} of every column, with bench.py --impl {impl}", impl))
         results: dict = {"builds": [asdict(build) for build in builds], "runs": {build.label: [] for build in builds}}
         for rnd in range(args.rounds):
             for build in builds if rnd % 2 == 0 else reversed(builds):

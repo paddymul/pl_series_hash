@@ -12,6 +12,13 @@ in-memory engine. Most frames have a single column, so the time is one thread
 hashing one column. The cases in the "frame" group have many columns, which
 polars hashes in parallel.
 
+--impl times something else over the same frames: another way to hash them
+(pa_hash.py), or one of polars' own statistics, to see what a hash costs next
+to the work it saves.
+
+    .venv/bin/python benchmarks/bench.py --impl mean
+    .venv/bin/python benchmarks/bench.py --list-stats
+
 history.py runs this file against a build of each of several commits and
 compares them.
 """
@@ -179,6 +186,9 @@ INTS = [pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, p
 DECIMAL = pl.Decimal(18, 2)
 for _dtype in [*INTS, pl.Float32, pl.Float64, pl.Int128, DECIMAL]:
     add("numeric", name_of(_dtype), lambda n, dtype=_dtype: numbers(n, dtype))
+# hashes like any Int64. It is here for --impl mode and the other statistics
+# that count values, which take far longer when every value is different.
+add("numeric", "Int64, 100 distinct", lambda n: (rand(n, 1) % 100).cast(pl.Int64))
 
 for _per_mille in [1, 10, 100, 500, 900]:
     add(
@@ -336,13 +346,40 @@ def rows_for(case: Case, scale: float, target_bytes: float | None, max_rows: int
     return max(min(int(target_bytes / per_row), max_rows), 1)
 
 
-IMPLS = ["hash_xx", "pyarrow", "to_arrow+pyarrow"]
+# polars' own summary statistics, timed over the same frames: what a hash costs
+# next to the work a cached hash saves. Each takes a column to a single row.
+STATS: dict[str, Callable[[pl.Expr], pl.Expr]] = {
+    "null_count": lambda col: col.null_count(),
+    "min": lambda col: col.min(),
+    "max": lambda col: col.max(),
+    "sum": lambda col: col.sum(),
+    "mean": lambda col: col.mean(),
+    "std": lambda col: col.std(),
+    "median": lambda col: col.median(),
+    "quantile": lambda col: col.quantile(0.9),
+    "is_sorted": lambda col: col.is_sorted(),
+    "n_unique": lambda col: col.n_unique(),
+    "approx_n_unique": lambda col: col.approx_n_unique(),
+    "mode": lambda col: col.mode().first(),
+    # the ten most frequent values and how often each turns up
+    "value_counts": lambda col: col.value_counts(sort=True).head(10).implode(),
+}
+# df.describe() is nine of them for every column: count, null_count, mean, std,
+# min, max and three quantiles
+OF_POLARS = [*STATS, "describe"]
+IMPLS = ["hash_xx", "pyarrow", "to_arrow+pyarrow", *OF_POLARS]
 
 
 def hasher(impl: str, frame: pl.DataFrame) -> Callable[[], tuple]:
-    """What is timed: a function that hashes every column of the frame."""
+    """What is timed: a function that hashes every column of the frame, or works
+    out a statistic of every column."""
     if impl == "hash_xx":
         expr = hash_xx(pl.all())
+        return lambda: frame.select(expr).row(0)
+    if impl == "describe":
+        return lambda: (frame.describe().height,)
+    if impl in STATS:
+        expr = STATS[impl](pl.all())
         return lambda: frame.select(expr).row(0)
 
     # pa_hash.py hashes a pyarrow column with numpy and xxhash, one column
@@ -354,6 +391,17 @@ def hasher(impl: str, frame: pl.DataFrame) -> Callable[[], tuple]:
         table = frame.to_arrow()
         return lambda: tuple(pa_hash.hash_array(col) for col in table.columns)
     return lambda: tuple(pa_hash.hash_array(col) for col in frame.to_arrow().columns)
+
+
+def has_stat(impl: str, frame: pl.DataFrame) -> bool:
+    """Whether polars has the statistic for every column. For some dtypes it
+    gives null and not an error, the mean of a string for one. Null is also the
+    mode of a column that is mostly null, so this asks about values that aren't."""
+    for name in frame.columns:
+        sample = frame.select(pl.col(name).drop_nulls().head(1000))
+        if sample.height >= 2 and sample.select(STATS[impl](pl.all())).row(0)[0] is None:
+            return False
+    return True
 
 
 def load(case: Case, rows: int, data_cache: Path | None) -> pl.DataFrame:
@@ -380,10 +428,16 @@ def time_case(case: Case, rows: int, min_seconds: float, impl: str = "hash_xx", 
     try:
         hash_frame = hasher(impl, frame)
         hashes = hash_frame()
-    except (pl.exceptions.PolarsError, ValueError, TypeError, NotImplementedError, AttributeError) as exc:
+    except (pl.exceptions.PolarsError, pl.exceptions.PanicException, ValueError, TypeError, NotImplementedError, AttributeError) as exc:
         # pyarrow's errors are ValueErrors, TypeErrors and NotImplementedErrors
+        if impl in OF_POLARS:
+            # polars has no mean of a string
+            return {**result, "status": "unsupported"}
         return {**result, "status": "error", "error": (str(exc).splitlines() or [type(exc).__name__])[0][:200]}
-    if any(val is None for val in hashes):
+    if impl in STATS:
+        if not has_stat(impl, frame):
+            return {**result, "status": "unsupported"}
+    elif impl != "describe" and any(val is None for val in hashes):
         # hash_xx gives null for a dtype it can't hash
         return {**result, "status": "unsupported"}
 
@@ -399,7 +453,7 @@ def time_case(case: Case, rows: int, min_seconds: float, impl: str = "hash_xx", 
         "ms": min(times) * 1000,
         "median_ms": statistics.median(times) * 1000,
         "reps": len(times),
-        "hashes": [str(val) for val in hashes],
+        **({} if impl in OF_POLARS else {"hashes": [str(val) for val in hashes]}),
     }
 
 
@@ -422,11 +476,15 @@ def main() -> None:
     parser.add_argument("--max-rows", type=int, default=1_000_000_000, help="the most rows --bytes will ask for")
     parser.add_argument("--min-seconds", type=float, default=0.3, help="repeat each case for at least this long (and 3 times)")
     parser.add_argument("--data-cache", type=Path, help="keep each case's frame in this directory and read it back from there")
-    parser.add_argument("--impl", choices=IMPLS, default="hash_xx", help="what to time: hash_xx, or the pyarrow hash in pa_hash.py")
+    parser.add_argument("--impl", choices=IMPLS, default="hash_xx", metavar="IMPL", help="what to time: hash_xx, the pyarrow hash in pa_hash.py, or a statistic of polars (--list-stats)")
+    parser.add_argument("--list-stats", action="store_true", help="list the statistics --impl takes and stop")
     parser.add_argument("--json", type=Path, help="write the results here, after every case")
     parser.add_argument("--resume", action="store_true", help="skip the cases the --json file already has")
     parser.add_argument("--list", action="store_true", help="list the cases and stop")
     args = parser.parse_args()
+    if args.list_stats:
+        print("\n".join(OF_POLARS))
+        return
 
     def matches(case: Case, patterns: list[str]) -> bool:
         return any(pattern.lower() in f"{case.group} {case.name}".lower() for pattern in patterns)

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Two scripts. `bench.py` times `hash_xx` with the build of `pl_series_hash` that is installed. `history.py` builds the plugin at several commits and runs `bench.py` against each, so you can see what each change did.
+Two scripts. `bench.py` times `hash_xx` with the build of `pl_series_hash` that is installed. `history.py` builds the plugin at several commits and runs `bench.py` against each, so you can see what each change did. Both can put another way of hashing, or polars' own statistics, next to it.
 
 ## Timing the build you have
 
@@ -32,7 +32,7 @@ The groups:
 
 | group | what is in it |
 |---|---|
-| numeric | every integer and float dtype, Int128 and Decimal, without nulls |
+| numeric | every integer and float dtype, Int128 and Decimal, without nulls, and an Int64 column of 100 distinct values |
 | numeric with nulls | 0.1% to 90% nulls at random places, and nulls in one block |
 | layout | many chunks, a slice with a bit offset into the null mask, and 1000 row columns (the cost of a call) |
 | temporal | Date, Datetime with and without a zone, Duration, Time |
@@ -49,6 +49,20 @@ The groups:
 `pa_hash.py` is another way to hash a column: pyarrow buffers fed to xxhash through numpy, [from this gist](https://gist.github.com/paddymul/652ce463767ba387f322ee5d154d4eaa). `bench.py --impl pyarrow` times it on the same cases, given the frame already converted to arrow. `--impl to_arrow+pyarrow` includes the conversion, which is what it costs starting from a polars frame. It hashes the columns of a frame one after another, and it can't hash Int128, Null, Struct or Array columns, which show as `error`. It needs `pyarrow`, `numpy` and `xxhash` installed.
 
 `history.py --pyarrow` adds both as columns after the builds.
+
+## Polars' own statistics
+
+A hash of a column is mostly useful as a key for things worked out from the column, so `bench.py` can also time those over the same frames: `--impl mean` times `df.select(pl.all().mean())`, and likewise for `null_count`, `min`, `max`, `sum`, `std`, `median`, `quantile`, `is_sorted`, `n_unique`, `approx_n_unique`, `mode` and `value_counts` (the ten most frequent values). `--impl describe` times `df.describe()`. `--list-stats` lists them, and they are the `STATS` dictionary in `bench.py`, one line each.
+
+```
+.venv/bin/python benchmarks/bench.py --impl mode --filter numeric
+.venv/bin/python benchmarks/history.py now=main --stats
+.venv/bin/python benchmarks/history.py now=main --stats mean,mode,describe --filter frame
+```
+
+`history.py --stats` adds a column for each after the builds, which is a long run: every case with all fourteen took 15 minutes a round here. Name the statistics you want, or narrow the cases with `--filter`, for a quicker one. The report then gets a table of how many times as long each takes as `hash_xx` with the last build. Where polars doesn't have a statistic for a dtype (the mean of a string, the sum of a date) the case shows `-`, and a frame shows `-` when any of its columns does.
+
+The statistics that count values (`n_unique`, `mode`, `value_counts`) depend on how many distinct values there are far more than a hash does. The generated numbers are all different, which is the slowest case for them: `Int64, 100 distinct` and the 100 distinct string and categorical cases are the other end.
 
 ## Adding a case
 
