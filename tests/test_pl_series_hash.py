@@ -19,7 +19,7 @@ requires_int128 = pytest.mark.skipif(
 INT128 = pytest.param(getattr(pl, "Int128", None), id="Int128", marks=requires_int128)
 
 
-U64_5_3_20_HASH = 3916866820294260261
+U64_5_3_20_HASH = 517570079430708976
 
 
 
@@ -44,7 +44,7 @@ def hash_sequence(vals, dtype=None) -> int:
     df = pl.DataFrame({'raw':ser})
     return df.select(hash_col=hash_xx('raw'))['hash_col'][0]
 
-I64_5_3_20_HASH = 17304372951229673401
+I64_5_3_20_HASH = 226730693945066196
 
     
 def test_hash_i64_same_u64():
@@ -56,7 +56,7 @@ def test_hash_i64_same_u64():
 
 def test_hash_i64():
     # explicityly tests negative values
-    assert 14088442466514665777 == hash_sequence([-5, 3, 20], dtype=pl.Int64)
+    assert 14329638023731459035 == hash_sequence([-5, 3, 20], dtype=pl.Int64)
 
 
 def test_hash_u64_two_chunks():
@@ -92,18 +92,18 @@ def test_hash_u64_two_chunks():
 
 
 def test_hash_i32():
-    assert 1434420431965879678 == hash_sequence([-5, 3, 20], dtype=pl.Int32)
+    assert 6625043184368154639 == hash_sequence([-5, 3, 20], dtype=pl.Int32)
 
 
 def test_hash_u64_nan():
     result_1 = hash_sequence([5, 3, None, 20], dtype=pl.UInt64)
 
-    hash_1 = 6911110973630512504
+    hash_1 = 12781414866413352086
     assert result_1 == hash_1
     assert hash_1 != U64_5_3_20_HASH  # make sure adding a nan changes the hash
 
     result_2 = hash_sequence([5, 3, 20, None], dtype=pl.UInt64)
-    hash_2 = 12473649204421038925
+    hash_2 = 9467316040254182313
     assert result_2 == hash_2
     assert (
         hash_2 != hash_1
@@ -115,12 +115,12 @@ def test_hash_u64_nan():
 
 def test_hash_null_str():
     result_1 = hash_sequence(["this", None, "is", "not", "pig", "latin"])
-    hash_1 = 16583233918056338405
+    hash_1 = 6559689095505797014
     assert hash_1 == result_1
 
     result_2 = hash_sequence(["this", "is", "not", "pig", "latin"])
 
-    hash_2 = 11667259496183506825
+    hash_2 = 13733696963094603220
     assert hash_2 == result_2
     assert hash_1 != hash_2
 
@@ -130,13 +130,13 @@ def test_hash_str():
     Basic test of the string hashing
     """
     result_1 = hash_sequence(["this", "is", "not"])
-    hash_1 = 5932560877475614155
+    hash_1 = 2678024239711145178
     assert hash_1 == result_1
 
     # Note the concatenation of this-is
     result_2 = hash_sequence(["thisis", "not", "pig", "latin"])
 
-    hash_2 = 11368569206900496696
+    hash_2 = 7296128636021851751
     assert hash_2 == result_2
     assert hash_1 != hash_2
 
@@ -145,7 +145,7 @@ def test_enum():
 
     vals = ["Polar", "Panda", "Brown", "Brown", "Polar"]
     enum_result = hash_sequence(vals, dtype=bears_enum)
-    assert enum_result == 7500711248923869805
+    assert enum_result == 12501860309989670084
 
     #we should get a different answer if this was strings
     assert enum_result != hash_sequence(vals)
@@ -156,7 +156,7 @@ def test_categorical():
     # further I'm not sure if this should all be treated like strings
     vals = ["Polar", "Panda", "Brown", "Brown", "Polar"]
     enum_result = hash_sequence(vals, dtype=pl.Categorical)
-    assert enum_result == 7500711248923869805
+    assert enum_result == 12501860309989670084
 
     #we should get a different answer if this was strings
     assert enum_result != hash_sequence(vals)
@@ -252,30 +252,30 @@ def test_hash_frame_whatever_the_engine_affinity(affinity):
 
 
 def test_hash_i8():
-    assert 16355387174049678184 == hash_sequence([-5, 3, 20], dtype=pl.Int8)
+    assert 969699341225354272 == hash_sequence([-5, 3, 20], dtype=pl.Int8)
 
 
 def test_hash_i16():
-    assert 12724362423103321298 == hash_sequence([-5, 3, 20], dtype=pl.Int16)
+    assert 12801685778095442373 == hash_sequence([-5, 3, 20], dtype=pl.Int16)
 
 
 def test_hash_u8():
-    assert 583990390271130319 == hash_sequence([5, 3, 20], dtype=pl.UInt8)
+    assert 18105790455707416808 == hash_sequence([5, 3, 20], dtype=pl.UInt8)
 
 
 def test_hash_u16():
-    assert 12063467163984811126 == hash_sequence([5, 3, 20], dtype=pl.UInt16)
+    assert 3941677191721109222 == hash_sequence([5, 3, 20], dtype=pl.UInt16)
 
 
 def test_hash_small_int_nulls():
-    assert 7909817766092362855 == hash_sequence([5, 3, None, 20], dtype=pl.UInt8)
-    assert 9677744788979938805 == hash_sequence([-5, 3, None, 20], dtype=pl.Int16)
+    assert 9555349799575563968 == hash_sequence([5, 3, None, 20], dtype=pl.UInt8)
+    assert 5012337126065238640 == hash_sequence([-5, 3, None, 20], dtype=pl.Int16)
 
 
 @requires_int128
 def test_hash_i128():
     result = hash_sequence([-5, 3, 20], dtype=pl.Int128)
-    assert 8343674235058727872 == result
+    assert 8374679782473268767 == result
     # the same values as an Int64 give a different hash
     assert hash_sequence([-5, 3, 20], dtype=pl.Int64) != result
 
@@ -283,21 +283,21 @@ def test_hash_i128():
 @requires_int128
 def test_hash_i128_beyond_64_bits():
     # all 16 bytes of a value are hashed, not just the low 8
-    assert 5954148370628933785 == hash_sequence([2**100, -(2**100), 1], dtype=pl.Int128)
+    assert 2507806937277342551 == hash_sequence([2**100, -(2**100), 1], dtype=pl.Int128)
 
 
 @requires_int128
 def test_hash_i128_nulls():
-    assert 10042786628918108452 == hash_sequence([5, 3, None, 20], dtype=pl.Int128)
+    assert 7525612948263208715 == hash_sequence([5, 3, None, 20], dtype=pl.Int128)
 
 
 # a decimal is stored as an integer scaled by 10 ** scale. 1.50, 2.25 and -3.00
 # are 150, 225 and -300 at a scale of 2
-DECIMAL_10_2_HASH = 3370874161175845474
-DECIMAL_10_2_NULL_AT_1 = 8556096264729533046
-DECIMAL_10_3_HASH = 5146658677092499902
-DECIMAL_12_2_HASH = 10307947418313379373
-I128_150_225_NEG300_HASH = 17302006650134541861
+DECIMAL_10_2_HASH = 3372916255560230890
+DECIMAL_10_2_NULL_AT_1 = 12321656651161447080
+DECIMAL_10_3_HASH = 16278402864994016113
+DECIMAL_12_2_HASH = 6275600441922429863
+I128_150_225_NEG300_HASH = 17234968807577662833
 
 
 def decimal_series(vals, precision=10, scale=2) -> pl.Series:
@@ -335,57 +335,57 @@ def test_hash_decimal_scale_and_precision_differ():
 
 
 def test_hash_i64_batch_boundary():
-    assert 5611367757053173227 == hash_sequence(list(range(1023)), dtype=pl.Int64)
-    assert 10440082026870489004 == hash_sequence(list(range(1024)), dtype=pl.Int64)
-    assert 16972657332294129089 == hash_sequence(list(range(1025)), dtype=pl.Int64)
+    assert 12662438296777397972 == hash_sequence(list(range(1023)), dtype=pl.Int64)
+    assert 7911318139453517447 == hash_sequence(list(range(1024)), dtype=pl.Int64)
+    assert 16947060040390296820 == hash_sequence(list(range(1025)), dtype=pl.Int64)
 
 
 def test_hash_i64_large():
-    assert 12726463970400046953 == hash_sequence(list(range(-5000, 5000)), dtype=pl.Int64)
+    assert 3117760035573966401 == hash_sequence(list(range(-5000, 5000)), dtype=pl.Int64)
 
 
 def test_hash_i64_large_nulls():
     vals = [None if i % 7 == 0 else i for i in range(5000)]
-    assert 6038347491491637373 == hash_sequence(vals, dtype=pl.Int64)
+    assert 9572583066454859644 == hash_sequence(vals, dtype=pl.Int64)
 
 
 def test_hash_u32_large():
-    assert 17532526761970709514 == hash_sequence(list(range(3000)), dtype=pl.UInt32)
+    assert 1084656646382420954 == hash_sequence(list(range(3000)), dtype=pl.UInt32)
 
 
 def test_hash_f64_large_nulls():
     vals = [None if i % 5 == 0 else i / 3 for i in range(5000)]
-    assert 11024200434014010501 == hash_sequence(vals, dtype=pl.Float64)
+    assert 15014439781516417299 == hash_sequence(vals, dtype=pl.Float64)
 
 
 def test_hash_str_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}" for i in range(5000)]
-    assert 2323825039335564868 == hash_sequence(vals)
+    assert 579575986795350098 == hash_sequence(vals)
 
 
 def test_hash_str_longer_than_batch():
-    assert 7841345218540142229 == hash_sequence(["x" * 40000, "y", None, "z" * 20000])
-    assert 10764569774481490753 == hash_sequence(["a" * 16383, "b", "c" * 16384, "d"])
+    assert 6619605108399047177 == hash_sequence(["x" * 40000, "y", None, "z" * 20000])
+    assert 13617280675493819037 == hash_sequence(["a" * 16383, "b", "c" * 16384, "d"])
 
 
 def test_hash_categorical_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}" for i in range(5000)]
-    assert 11764290187541752932 == hash_sequence(vals, dtype=pl.Categorical)
+    assert 8557844762170500932 == hash_sequence(vals, dtype=pl.Categorical)
 
     categories = sorted({val for val in vals if val is not None})
-    assert 11764290187541752932 == hash_sequence(vals, dtype=pl.Enum(categories))
+    assert 8557844762170500932 == hash_sequence(vals, dtype=pl.Enum(categories))
 
 
 def test_hash_categorical_longer_than_batch():
     vals = ["x" * 40000, "y", None, "z" * 20000]
-    assert 10205641141395228901 == hash_sequence(vals, dtype=pl.Categorical)
+    assert 9426438499760003814 == hash_sequence(vals, dtype=pl.Categorical)
 
 
 # Binary can hold any byte, so each element is written with its length rather than
 # a separator, and a null is told apart from an empty value by the null mask
-BINARY_NO_NULLS = 14443559152126493409
-BINARY_NULL_AT_1 = 16305436514339160492
-BINARY_EMPTY_AT_1 = 12271996591527045639
+BINARY_NO_NULLS = 10513561264067526956
+BINARY_NULL_AT_1 = 10338245996359204803
+BINARY_EMPTY_AT_1 = 7178370364116473941
 
 
 def test_hash_binary_null_positions():
@@ -397,10 +397,10 @@ def test_hash_binary_null_positions():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-BINARY_AB_C = 9277853937060587018
-BINARY_A_BC = 9532657290561482184
-BINARY_SEPARATOR_BYTES_1 = 1881370505868128765
-BINARY_SEPARATOR_BYTES_2 = 18274685028134772145
+BINARY_AB_C = 14433228868087305932
+BINARY_A_BC = 14030479214145308081
+BINARY_SEPARATOR_BYTES_1 = 13260096493497288464
+BINARY_SEPARATOR_BYTES_2 = 7780059804444712316
 
 
 def test_hash_binary_element_boundaries():
@@ -421,7 +421,7 @@ def test_hash_binary_element_boundaries():
 
 
 def test_hash_binary_all_byte_values():
-    assert 2616601765965212077 == hash_sequence([bytes(range(256))], pl.Binary)
+    assert 11899654554391283573 == hash_sequence([bytes(range(256))], pl.Binary)
 
 
 def test_hash_binary_differs_from_string():
@@ -431,15 +431,15 @@ def test_hash_binary_differs_from_string():
 
 def test_hash_binary_longer_than_batch():
     vals = [b"x" * 40000, b"y", None, b"z" * 20000]
-    assert 2763198559318805829 == hash_sequence(vals, pl.Binary)
+    assert 18333111452135278071 == hash_sequence(vals, pl.Binary)
 
 
 def test_hash_binary_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}".encode() * (1 + i % 5) for i in range(5000)]
-    assert 12212235551610365331 == hash_sequence(vals, pl.Binary)
+    assert 13055092212409888977 == hash_sequence(vals, pl.Binary)
 
 
-BINARY_CHUNKS = 1935248635943729345
+BINARY_CHUNKS = 209634930969348310
 
 
 def test_hash_binary_chunks_same_as_whole():
@@ -484,12 +484,12 @@ def test_hash_large_same_across_chunks():
 
 def test_hash_bool_longer_than_bit_batch():
     vals = [None if i % 7 == 0 else i % 3 == 0 for i in range(300_000)]
-    assert 14125526980941939552 == hash_sequence(vals, dtype=pl.Boolean)
+    assert 7521398198260798058 == hash_sequence(vals, dtype=pl.Boolean)
 
 
 def test_hash_i64_nulls_longer_than_bit_batch():
     vals = [None if i % 7 == 0 else i for i in range(300_000)]
-    assert 12344877821475540212 == hash_sequence(vals, dtype=pl.Int64)
+    assert 6258128962403781021 == hash_sequence(vals, dtype=pl.Int64)
 
 
 def test_hash_i64_nulls_longer_than_bit_batch_sliced():
@@ -497,8 +497,8 @@ def test_hash_i64_nulls_longer_than_bit_batch_sliced():
     vals = [None if i % 7 == 0 else i for i in range(300_000)]
     sliced = pl.Series(vals, dtype=pl.Int64).slice(3)
     assert len(sliced) == 299_997
-    assert 4142270499117519724 == hash_series(sliced)
-    assert 4142270499117519724 == hash_sequence(vals[3:], dtype=pl.Int64)
+    assert 14925784403412225251 == hash_series(sliced)
+    assert 14925784403412225251 == hash_sequence(vals[3:], dtype=pl.Int64)
 
 
 def test_hash_longer_than_bit_batch_same_across_chunks():
@@ -515,22 +515,22 @@ def test_hash_longer_than_bit_batch_same_across_chunks():
     assert chunked.n_chunks() == 4
     assert whole.n_chunks() == 1
 
-    assert 7839496689673482316 == hash_series(chunked)
-    assert 7839496689673482316 == hash_series(whole)
+    assert 8628547324819516251 == hash_series(chunked)
+    assert 8628547324819516251 == hash_series(whole)
 
 
 # Series that must hash differently. Every hash is pinned, and the inequality is
 # checked by comparing the pinned constants.
 
-INT8_5_8_20_HASH = 11176042648217540340
-INT16_5_8_20_HASH = 6192411594378414900
-INT32_5_8_20_HASH = 17331455939995107946
-INT64_5_8_20_HASH = 9009682419725909748
-UINT8_5_8_20_HASH = 17928755050184902041
-UINT16_5_8_20_HASH = 814776334288620982
-UINT32_5_8_20_HASH = 11212150075352366199
-UINT64_5_8_20_HASH = 3433826584634889218
-INT128_5_8_20_HASH = 15836830649447257875
+INT8_5_8_20_HASH = 11655328591546315770
+INT16_5_8_20_HASH = 18131341804567660366
+INT32_5_8_20_HASH = 7207489899786236338
+INT64_5_8_20_HASH = 2322452862638594804
+UINT8_5_8_20_HASH = 8393427974874274700
+UINT16_5_8_20_HASH = 15895069440087094549
+UINT32_5_8_20_HASH = 3078637366417945906
+UINT64_5_8_20_HASH = 10886043096111029453
+INT128_5_8_20_HASH = 11959388579629903666
 
 
 def test_hash_same_values_different_int_dtypes():
@@ -573,15 +573,15 @@ def test_hash_same_values_as_int128_differ_from_the_other_int_dtypes():
 
 
 # [5, 3, 20, 7] as Int64 with a null (or a zero) in different places
-I64_NO_NULLS = 14328318752598379942
-I64_NULL_AT_0 = 9695651599606478964
-I64_NULL_AT_1 = 9909051036006503355
-I64_NULL_AT_2 = 13364294532301423406
-I64_NULL_AT_3 = 5625901451427256431
-I64_ZERO_AT_0 = 8788085473020314893
-I64_ZERO_AT_2 = 13115172442008415683
-I64_TWO_NULLS_0_1 = 4776638033528472089
-I64_TWO_NULLS_2_3 = 15348651191876293774
+I64_NO_NULLS = 17920898492211273917
+I64_NULL_AT_0 = 10228978996208012017
+I64_NULL_AT_1 = 11680083541678682365
+I64_NULL_AT_2 = 7139866829125465000
+I64_NULL_AT_3 = 293149997811532890
+I64_ZERO_AT_0 = 12212591958797481305
+I64_ZERO_AT_2 = 2687667782622744220
+I64_TWO_NULLS_0_1 = 10143306105605983990
+I64_TWO_NULLS_2_3 = 10575717637740970488
 
 
 def test_hash_i64_null_positions():
@@ -614,11 +614,11 @@ def test_hash_i64_null_is_not_zero():
     assert I64_ZERO_AT_0 != I64_ZERO_AT_2
 
 
-BOOL_NO_NULLS = 10171267680629130125
-BOOL_NULL_AT_0 = 328468650499914766
-BOOL_NULL_AT_1 = 3090987573791335961
-BOOL_NULL_AT_2 = 9616750168859649200
-BOOL_NULL_AT_3 = 12809492873813672057
+BOOL_NO_NULLS = 6032101426374558895
+BOOL_NULL_AT_0 = 6512615932407431580
+BOOL_NULL_AT_1 = 14322370541892007880
+BOOL_NULL_AT_2 = 17622089840533241289
+BOOL_NULL_AT_3 = 9594080449268599968
 
 
 def test_hash_bool_null_positions():
@@ -638,12 +638,12 @@ def test_hash_bool_null_positions():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-F64_NO_NULLS = 13638518214145158300
-F64_NULL_AT_0 = 4387612594633947380
-F64_NULL_AT_1 = 9982190580414613277
-F64_NULL_AT_2 = 7192947451366049318
-F64_NAN_AT_1 = 1925718474959909793
-F64_ZERO_AT_1 = 166033694767367647
+F64_NO_NULLS = 6323252432755337491
+F64_NULL_AT_0 = 6919899273220326623
+F64_NULL_AT_1 = 6199665011483578431
+F64_NULL_AT_2 = 12781658804926778170
+F64_NAN_AT_1 = 195100249550004046
+F64_ZERO_AT_1 = 6619632349193568532
 
 
 def test_hash_f64_null_positions():
@@ -664,10 +664,10 @@ def test_hash_f64_nan_and_zero_are_not_null():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-F32_NO_NULLS = 10385041900640624862
-F32_NULL_AT_0 = 9956668205357912221
-F32_NULL_AT_1 = 15404017661006648221
-F32_NULL_AT_2 = 13511205005489132455
+F32_NO_NULLS = 12530027947598868711
+F32_NULL_AT_0 = 6508174763192700141
+F32_NULL_AT_1 = 703817761491811960
+F32_NULL_AT_2 = 3803042705442717544
 
 
 def test_hash_f32_null_positions():
@@ -681,18 +681,18 @@ def test_hash_f32_null_positions():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-DATE_NO_NULLS = 15187503529150560401
-DATE_NULL_AT_0 = 11845410806224297341
-DATE_NULL_AT_2 = 3174486466496192427
-DATETIME_US_NO_NULLS = 10240869580208510527
-DATETIME_US_NULL_AT_0 = 10733881792760134926
-DATETIME_US_NULL_AT_2 = 8481642276348876391
-TIME_NO_NULLS = 2139591845867409268
-TIME_NULL_AT_0 = 2093649171158904491
-TIME_NULL_AT_2 = 4938101715206412595
-DURATION_US_NO_NULLS = 8257866183780031728
-DURATION_US_NULL_AT_0 = 18252286857061231989
-DURATION_US_NULL_AT_2 = 12319758765367512602
+DATE_NO_NULLS = 13869654606088782710
+DATE_NULL_AT_0 = 6561525408345173246
+DATE_NULL_AT_2 = 4126017591202159356
+DATETIME_US_NO_NULLS = 13874395704769601589
+DATETIME_US_NULL_AT_0 = 4686184298933575332
+DATETIME_US_NULL_AT_2 = 6088159351642942426
+TIME_NO_NULLS = 4659279539919216860
+TIME_NULL_AT_0 = 11599911706672440786
+TIME_NULL_AT_2 = 6988134444102524700
+DURATION_US_NO_NULLS = 11963189371456129753
+DURATION_US_NULL_AT_0 = 15734567182225574660
+DURATION_US_NULL_AT_2 = 10786463794574946459
 
 
 def temporal_series(dtype, null_at=None) -> pl.Series:
@@ -731,8 +731,8 @@ def test_hash_temporal_null_positions(dtype, no_nulls, null_at_0, null_at_2):
 
 # Date is stored as an Int32, Datetime and Time as an Int64. The temporal
 # series above are all [1, 2, 3] underneath
-INT32_1_2_3_HASH = 7604972269405807164
-INT64_1_2_3_HASH = 12928950246932286874
+INT32_1_2_3_HASH = 9340543118003109396
+INT64_1_2_3_HASH = 13266906906278076348
 
 
 def test_hash_temporal_dtypes_differ():
@@ -752,8 +752,8 @@ def test_hash_temporal_dtypes_differ():
 
 
 # [1, 2, 3] is a different length of time in each unit, so the hashes must differ
-DURATION_NS_NO_NULLS = 8611387374818773757
-DURATION_MS_NO_NULLS = 14812215939370505693
+DURATION_NS_NO_NULLS = 17958302744844224539
+DURATION_MS_NO_NULLS = 14511122190852123165
 
 
 def test_hash_duration_time_units_differ():
@@ -766,10 +766,10 @@ def test_hash_duration_time_units_differ():
 
 
 # [1, 2, 3] is a different instant in each unit and time zone, so the hashes must differ
-DATETIME_NS_NO_NULLS = 11795908342990079677
-DATETIME_MS_NO_NULLS = 3831307429882848894
-DATETIME_US_UTC_NO_NULLS = 9979240186440502284
-DATETIME_US_AMSTERDAM_NO_NULLS = 4666629905521033163
+DATETIME_NS_NO_NULLS = 9097708729274741852
+DATETIME_MS_NO_NULLS = 13510077910225183856
+DATETIME_US_UTC_NO_NULLS = 10356061597142152731
+DATETIME_US_AMSTERDAM_NO_NULLS = 9700852747289529950
 
 
 def test_hash_datetime_time_units_and_zones_differ():
@@ -792,8 +792,8 @@ def test_hash_datetime_time_units_and_zones_differ():
 
 
 # Arrays hash each row as its own series, then hash those hashes
-ARRAY_INT64 = 6109725158432300564
-ARRAY_INT32 = 11620248786884537366
+ARRAY_INT64 = 1733345665137749400
+ARRAY_INT32 = 16837939405581925453
 
 
 def array_series(dtype) -> pl.Series:
@@ -807,11 +807,11 @@ def test_hash_array_int_dtypes():
 
 
 # The rows of an array keep their dtype, so these differ from the integer arrays
-ARRAY_DATE = 380850510095836829
-ARRAY_DATETIME_US = 12837694749790828309
-ARRAY_DURATION_MS = 10686376894415481403
-ARRAY_DURATION_NS = 10368403910928352914
-ARRAY_TIME = 12476721710280177743
+ARRAY_DATE = 15574562663990717515
+ARRAY_DATETIME_US = 4131943770659117622
+ARRAY_DURATION_MS = 9825396214144884938
+ARRAY_DURATION_NS = 13096057535049306548
+ARRAY_TIME = 15050959052952889362
 
 
 @pytest.mark.parametrize(
@@ -844,13 +844,13 @@ def test_hash_array_temporal_dtypes_differ():
 
 # The null mask is bit packed, so check lengths around the byte boundaries. The
 # last element is null.
-I64_LEN_7_NULL_LAST = 12400451697026617735
-I64_LEN_8_NULL_LAST = 10343034103732826918
-I64_LEN_9_NULL_LAST = 12002456552322647438
-I64_LEN_16_NULL_LAST = 5563051053280165990
-I64_LEN_17_NULL_LAST = 8152067655847903999
-I64_LEN_8_ALL_NULL = 13175232848066770874
-I64_LEN_9_ALL_NULL = 5330568890576223183
+I64_LEN_7_NULL_LAST = 6999503582506894444
+I64_LEN_8_NULL_LAST = 10106208843657268565
+I64_LEN_9_NULL_LAST = 15159450652257566791
+I64_LEN_16_NULL_LAST = 18402590472071300424
+I64_LEN_17_NULL_LAST = 7831127784467686004
+I64_LEN_8_ALL_NULL = 1794674678923411191
+I64_LEN_9_ALL_NULL = 13267114855173634071
 
 
 def test_hash_null_mask_byte_boundaries():
@@ -882,38 +882,38 @@ def test_hash_null_mask_byte_boundaries():
 
 # the hash of [None, None, None]
 ALL_NULL_LEN_3 = [
-    (pl.Int8, 5143899155850221642),
-    (pl.Int16, 1177823663084462713),
-    (pl.Int32, 13270004621779943473),
-    (pl.Int64, 13733047955076266828),
-    (pl.UInt8, 14393302782005618376),
-    (pl.UInt16, 16332964613483726869),
-    (pl.UInt32, 7727796670913577176),
-    (pl.UInt64, 3147110663177062701),
-    (pl.Float32, 12267488000442072097),
-    (pl.Float64, 5875346652498923279),
-    (pl.Boolean, 600248123930162391),
-    (pl.String, 6915673515939102289),
-    (pl.Binary, 15409219981743309445),
-    (pl.Date, 2640039987081785404),
-    (pl.Time, 18100290633436716376),
-    (pl.Datetime("ns"), 1769802992942626126),
-    (pl.Datetime("us"), 9080706337554133614),
-    (pl.Datetime("ms"), 7726672255915410772),
-    (pl.Datetime("us", "UTC"), 10264235831061400805),
-    (pl.Duration("ns"), 12028612930843937260),
-    (pl.Duration("ms"), 3970518592685235488),
-    (pl.Decimal(18, 2), 4703946145814140559),
-    (pl.Decimal(18, 3), 2346871386693350093),
-    (pl.Categorical, 9878016282673620330),
-    (pl.Null, 1166182766400766660),
+    (pl.Int8, 7837257618168984258),
+    (pl.Int16, 15684581849890917310),
+    (pl.Int32, 9164061429057708773),
+    (pl.Int64, 9079893583465883317),
+    (pl.UInt8, 2550599228638919659),
+    (pl.UInt16, 9837874887380948730),
+    (pl.UInt32, 13476298239217923098),
+    (pl.UInt64, 7088628524175854044),
+    (pl.Float32, 14232490182264783793),
+    (pl.Float64, 17946962037868259172),
+    (pl.Boolean, 4765837380162599586),
+    (pl.String, 10171705603495809393),
+    (pl.Binary, 1691719994959675537),
+    (pl.Date, 9720721912701544873),
+    (pl.Time, 6275376249173736242),
+    (pl.Datetime("ns"), 12487464707705860312),
+    (pl.Datetime("us"), 15754328907541279958),
+    (pl.Datetime("ms"), 1823270411848277921),
+    (pl.Datetime("us", "UTC"), 1711304486574663700),
+    (pl.Duration("ns"), 13584179120737699854),
+    (pl.Duration("ms"), 4528269727506029877),
+    (pl.Decimal(18, 2), 14884546650820531013),
+    (pl.Decimal(18, 3), 14535547675441023971),
+    (pl.Categorical, 7368261462770727294),
+    (pl.Null, 17577879517577797546),
 ]
-ALL_NULL_LEN_3_INT128 = 13945554812920572642
-I64_LEN_5000_ALL_NULL = 7142026137687909288
-NULL_LEN_1 = 5011962044457437612
-NULL_NO_ELEMENTS = 16954240764854909556
-STRUCT_ALL_NULL_FIELD = 2457736796936608905
-ARRAY_ALL_NULL_ROW = 13289774276706626186
+ALL_NULL_LEN_3_INT128 = 2879538187702101750
+I64_LEN_5000_ALL_NULL = 5322540430681452156
+NULL_LEN_1 = 16817712578168303089
+NULL_NO_ELEMENTS = 11761304660385933644
+STRUCT_ALL_NULL_FIELD = 10320418067200003261
+ARRAY_ALL_NULL_ROW = 10058684581023785125
 
 
 @pytest.mark.parametrize(("dtype", "expected"), ALL_NULL_LEN_3, ids=[str(dtype) for dtype, _ in ALL_NULL_LEN_3])
@@ -1033,7 +1033,7 @@ def test_hash_array_with_all_null_row():
 # Series that must hash the same
 
 
-MIXED_CHUNKS_I64 = 16113699800042275075
+MIXED_CHUNKS_I64 = 15195620995463422006
 
 
 def mixed_chunk_parts(dtype) -> list[pl.Series]:
@@ -1095,8 +1095,8 @@ def test_hash_chunks_same_as_whole_bool():
 # The null mask and the bool values are built from 64 bit words, so the tests
 # above that use a few elements never fill one. These chunk lengths are around
 # 64 and 8, with and without nulls.
-LONG_CHUNKS_I64 = 18329139513157506081
-LONG_CHUNKS_BOOL = 7131067764679168628
+LONG_CHUNKS_I64 = 16865962613778625354
+LONG_CHUNKS_BOOL = 2653492003841435505
 
 
 def long_chunk_parts(dtype) -> list[pl.Series]:
@@ -1255,26 +1255,26 @@ NULL_PATTERNS = {
 }
 
 NULL_PATTERN_HASHES = {
-    ("Int8", 200, "every other word null"): 8353087751818440679,
-    ("Int8", 200, "one null in every word"): 43448406573150659,
-    ("Int8", 200, "one value in every word"): 775722514018682307,
-    ("Int8", 200, "one in three null"): 2563714747039761724,
-    ("Int8", 200, "two in three null"): 13664418111494243000,
-    ("Int8", 2118, "every other word null"): 15099295693852945765,
-    ("Int8", 2118, "one null in every word"): 3995842019772648589,
-    ("Int8", 2118, "one value in every word"): 11053700670229728124,
-    ("Int8", 2118, "one in three null"): 15663908586020570681,
-    ("Int8", 2118, "two in three null"): 3392194668828792820,
-    ("Int64", 200, "every other word null"): 7532977543142736324,
-    ("Int64", 200, "one null in every word"): 17702950931266658262,
-    ("Int64", 200, "one value in every word"): 3948640763049006087,
-    ("Int64", 200, "one in three null"): 9115009675077188122,
-    ("Int64", 200, "two in three null"): 1816143020527173260,
-    ("Int64", 2118, "every other word null"): 7016292547164672934,
-    ("Int64", 2118, "one null in every word"): 3734768267270731102,
-    ("Int64", 2118, "one value in every word"): 14565859495370403245,
-    ("Int64", 2118, "one in three null"): 520711909648829756,
-    ("Int64", 2118, "two in three null"): 179683457115428667,
+    ("Int8", 200, "every other word null"): 3834184184403694038,
+    ("Int8", 200, "one null in every word"): 14536109496400313827,
+    ("Int8", 200, "one value in every word"): 1147841852297272739,
+    ("Int8", 200, "one in three null"): 13971095475649769703,
+    ("Int8", 200, "two in three null"): 13788930159239504121,
+    ("Int8", 2118, "every other word null"): 4608630881140912763,
+    ("Int8", 2118, "one null in every word"): 9810995954694298665,
+    ("Int8", 2118, "one value in every word"): 388082532266849669,
+    ("Int8", 2118, "one in three null"): 17258799336565526763,
+    ("Int8", 2118, "two in three null"): 561159999501675362,
+    ("Int64", 200, "every other word null"): 2773410156066415099,
+    ("Int64", 200, "one null in every word"): 11487277838820297523,
+    ("Int64", 200, "one value in every word"): 17165908174452655072,
+    ("Int64", 200, "one in three null"): 4976353827098185181,
+    ("Int64", 200, "two in three null"): 10731534642033123641,
+    ("Int64", 2118, "every other word null"): 15946037645485550208,
+    ("Int64", 2118, "one null in every word"): 3852323133638796906,
+    ("Int64", 2118, "one value in every word"): 1710053877605936882,
+    ("Int64", 2118, "one in three null"): 1635030488615172946,
+    ("Int64", 2118, "two in three null"): 13140368699625739018,
 }
 
 
@@ -1311,7 +1311,7 @@ def test_hash_null_patterns_ignore_values_under_nulls(dtype, length, pattern):
     assert hash_series(dirty.slice(3)) == hash_series(pl.Series(clean.to_list()[3:], dtype=dtype))
 
 
-BOOL_LONG_NULLS = 14390724850408939813
+BOOL_LONG_NULLS = 3327435077731591258
 
 
 def test_hash_ignores_values_under_nulls_bool():
@@ -1331,13 +1331,13 @@ def test_hash_ignores_values_under_nulls_bool():
 # its record, a longer one is written as its length, its first 4 bytes and a
 # hash of the whole string.
 
-STR_EMPTY_EMPTY = 8060264607588616470
-STR_EMPTY_NULL = 8475560168579443334
-STR_NULL_EMPTY = 13659321752093995981
-STR_NULL_NULL = 13022512141431716715
-STR_EMPTY = 7160180000875191869
-STR_NULL = 15555955631468121255
-STR_NO_ELEMENTS = 11789976452855695353
+STR_EMPTY_EMPTY = 9829529657780027369
+STR_EMPTY_NULL = 12529895150441025012
+STR_NULL_EMPTY = 1538202735171278934
+STR_NULL_NULL = 17774786838049269733
+STR_EMPTY = 12537455711625404680
+STR_NULL = 7553186346830277550
+STR_NO_ELEMENTS = 3322618855166232118
 
 
 def test_hash_str_null_is_not_empty():
@@ -1363,18 +1363,18 @@ def test_hash_str_null_is_not_empty():
 
 # ["a" * n], for lengths on both sides of the 12 bytes that fit in a record
 STR_A_TIMES = {
-    1: 15136452138744156801,
-    3: 110822411372985203,
-    4: 15901265961531911949,
-    5: 4304667652531194808,
-    11: 4656442306525612132,
-    12: 4064075777486022274,
-    13: 13144752944612504618,
-    14: 2647738211509305056,
-    16: 10034943112160608853,
-    17: 16980880393822224370,
-    100: 18065669459649028142,
-    1000: 2247626308230756783,
+    1: 515691996106014914,
+    3: 13320648057130524403,
+    4: 15077052288511897520,
+    5: 6502177436540452717,
+    11: 12459506324042798105,
+    12: 2457563466784520197,
+    13: 11446726902818593328,
+    14: 10008020912973362341,
+    16: 4793469986371352672,
+    17: 13975429979462048308,
+    100: 4797250634783571120,
+    1000: 6614715254428578184,
 }
 
 
@@ -1384,10 +1384,10 @@ def test_hash_str_lengths_around_the_record_size():
     assert len(set(STR_A_TIMES.values())) == len(STR_A_TIMES)
 
 
-STR_A = 15136452138744156801
-STR_A_ZERO = 14925360127282186079
-STR_A_ZERO_ZERO = 13158881135674970670
-STR_ZERO = 2173141397393989973
+STR_A = 515691996106014914
+STR_A_ZERO = 5076933314562411281
+STR_A_ZERO_ZERO = 13142525814328917164
+STR_ZERO = 890903999167392837
 
 
 def test_hash_str_trailing_zero_bytes():
@@ -1403,10 +1403,10 @@ def test_hash_str_trailing_zero_bytes():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-STR_LONG = 6481780152066318602
-STR_LONG_LAST_BYTE_DIFFERS = 2705576177173739162
-STR_LONG_FIFTH_BYTE_DIFFERS = 10317675619890032581
-STR_LONG_FIRST_BYTE_DIFFERS = 17256054474505398489
+STR_LONG = 6770757998420843353
+STR_LONG_LAST_BYTE_DIFFERS = 9158767561564758532
+STR_LONG_FIFTH_BYTE_DIFFERS = 9644950599498168009
+STR_LONG_FIRST_BYTE_DIFFERS = 16207742066931038186
 
 
 def test_hash_str_long_strings_with_the_same_length():
@@ -1427,9 +1427,9 @@ def test_hash_str_long_strings_with_the_same_length():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-STR_E_ACUTE_TIMES_6 = 12693035835652381127
-STR_E_ACUTE_TIMES_7 = 5264057783013046884
-STR_E_TIMES_12 = 7348403614026996675
+STR_E_ACUTE_TIMES_6 = 929073926310032033
+STR_E_ACUTE_TIMES_7 = 8524128110284806941
+STR_E_TIMES_12 = 13196150352634363899
 
 
 def test_hash_str_length_is_in_bytes():
@@ -1444,13 +1444,13 @@ def test_hash_str_length_is_in_bytes():
 
 # ["one", "a string longer than 12 bytes", "three", "another string longer than 12 bytes"]
 # with a null in different places
-STR_NO_NULLS = 13713327360337866833
-STR_NULL_AT_0 = 5162804199990765760
-STR_NULL_AT_1 = 6925100774510058145
-STR_NULL_AT_2 = 4626974210175680996
-STR_NULL_AT_3 = 15218431656907929557
-STR_EMPTY_AT_1 = 9728759548296443473
-STR_TWO_NULLS_0_1 = 950151727145221719
+STR_NO_NULLS = 16269880592590998688
+STR_NULL_AT_0 = 1687353854501470247
+STR_NULL_AT_1 = 8256656846096513689
+STR_NULL_AT_2 = 16692936541251021277
+STR_NULL_AT_3 = 12143235711160322229
+STR_EMPTY_AT_1 = 1517267904204081614
+STR_TWO_NULLS_0_1 = 9292544821732293802
 
 SHORT_AND_LONG = [
     "one",
@@ -1498,7 +1498,7 @@ def test_hash_str_ignores_values_under_nulls():
 # buffers are laid out depends on how the series was made. The same strings must
 # hash the same whatever the layout is.
 
-MIXED_STRINGS = 10206936696310459973
+MIXED_STRINGS = 14864557402034762484
 
 
 def mixed_strings() -> list[str | None]:
@@ -1565,8 +1565,8 @@ def test_hash_str_layout_parquet(tmp_path):
 # The hash of a long string is remembered by where the string is stored once
 # the elements of a series are seen to share their strings.
 
-STR_50_LONG_STRINGS_REPEATED = 16748777703215755505
-STR_40000_LONG_STRINGS_REPEATED = 6064151960139729717
+STR_50_LONG_STRINGS_REPEATED = 12424137101429016458
+STR_40000_LONG_STRINGS_REPEATED = 6406153409506487652
 
 
 def test_hash_str_shared_long_strings():
@@ -1629,14 +1629,14 @@ def test_hash_str_empty_series():
 # A categorical or an enum writes the record of the string each element stands
 # for, whatever number polars uses for the category underneath.
 
-CAT_MIXED_STRINGS = 11851195916135805531
-CAT_NO_NULLS = 1483973354103141113
-CAT_NULL_AT_0 = 5289891374301438889
-CAT_NULL_AT_1 = 7894372304239012103
-CAT_NULL_AT_3 = 13489547917944995024
-CAT_ALL_NULL_LEN_1 = 5368685973730456516
-CAT_ALL_NULL_LEN_2 = 5542156427445668641
-CAT_NO_ELEMENTS = 5179418077718049894
+CAT_MIXED_STRINGS = 8719015892392857509
+CAT_NO_NULLS = 4079888432323065386
+CAT_NULL_AT_0 = 9299035759412411119
+CAT_NULL_AT_1 = 17708860731728285507
+CAT_NULL_AT_3 = 11297376024104577773
+CAT_ALL_NULL_LEN_1 = 5856345726952403119
+CAT_ALL_NULL_LEN_2 = 2361659689112944799
+CAT_NO_ELEMENTS = 2454155743651119075
 
 
 def test_hash_categorical_null_positions():
@@ -1715,7 +1715,7 @@ def test_hash_categorical_sliced_same_as_fresh(offset, length):
     assert hash_series(sliced) == hash_series(fresh)
 
 
-STRUCT_OF_STRINGS = 11419434719821161979
+STRUCT_OF_STRINGS = 6864716820520200627
 
 
 def test_hash_struct_of_strings():
