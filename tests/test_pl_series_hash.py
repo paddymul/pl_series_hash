@@ -871,7 +871,7 @@ def test_hash_all_null_enum_same_as_categorical():
     assert hash_sequence([None, None, None], pl.Enum(["a", "b"])) == dict(ALL_NULL_LEN_3)[pl.Categorical]
 
 
-@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Boolean, pl.String, pl.Categorical, pl.Null], ids=str)
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64, pl.Float64, pl.Boolean, pl.String, pl.Binary, pl.Categorical, pl.Null], ids=str)
 def test_hash_all_null_lengths_differ(dtype):
     lengths = [1, 2, 3, 7, 8, 9, 63, 64, 65, 5000]
     hashes = [hash_sequence([None] * n, dtype) for n in lengths]
@@ -889,6 +889,7 @@ def test_hash_all_null_is_not_zeros():
     assert hash_sequence([None] * 3, pl.Float64) != hash_sequence([0.0, 0.0, 0.0], pl.Float64)
     assert hash_sequence([None] * 3, pl.Boolean) != hash_sequence([False] * 3, pl.Boolean)
     assert hash_sequence([None] * 3, pl.String) != hash_sequence(["", "", ""], pl.String)
+    assert hash_sequence([None] * 3, pl.Binary) != hash_sequence([b"", b"", b""], pl.Binary)
     # one value among the nulls
     assert hash_sequence([None] * 3, pl.Int64) != hash_sequence([None, None, 0], pl.Int64)
     assert hash_sequence([None] * 3, pl.String) != hash_sequence([None, "", None], pl.String)

@@ -600,6 +600,10 @@ fn hash_binary_values<'a>(
     let mut hasher = XxHash64::with_seed(SEED);
     hasher.write(&hardcode_bytes(type_id));
     hasher.write(&(len as u64).to_le_bytes());
+    if all_null(len, null_count) {
+        hasher.write(&[ALL_NULL]);
+        return hasher.finish();
+    }
 
     let mut buf: Vec<u8> = Vec::with_capacity(BATCH_SIZE + 256);
     for val in values {
@@ -790,7 +794,7 @@ fn hash_categorical_chunked(cb: &CategoricalChunked) -> u64 {
 // way any other series of nothing but nulls is.
 fn hash_null_series(s: &Series) -> Option<u64> {
     let mut hasher = XxHash64::with_seed(SEED);
-    hasher.write(&hardcode_bytes(24));
+    hasher.write(&hardcode_bytes(26));
     hasher.write(&(s.len() as u64).to_le_bytes());
     hasher.write(&[if s.is_empty() { 0 } else { ALL_NULL }]);
     Some(hasher.finish())
