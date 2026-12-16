@@ -29,6 +29,16 @@ import pl_series_hash
 df.select(pl.all().pl_series_hash.hash_xx())
 ```
 
+`hash_frame` does the same for a DataFrame or a LazyFrame and gives the hashes back by column name.
+
+```python
+>>> from pl_series_hash import hash_frame
+>>> hash_frame(pl.DataFrame({"u64": pl.Series([5, 3, 20], dtype=pl.UInt64), "i64": [5, 3, 20]}))
+{'u64': 3916866820294260261, 'i64': 17304372951229673401}
+```
+
+Use it, or `df.select`, when there are many columns. They run on the in-memory engine, which hashes the columns in parallel. The streaming engine hashes them one after another, and in polars 2 that is the engine `LazyFrame.collect()` uses unless you pass `engine="in-memory"`. On 16 Int64 columns of 5M rows that is 38 ms against 5 ms.
+
 
 ## Installing pl_series_hash
 
