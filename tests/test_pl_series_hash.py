@@ -826,6 +826,7 @@ ALL_NULL_LEN_3 = [
     (pl.Float64, 5875346652498923279),
     (pl.Boolean, 600248123930162391),
     (pl.String, 6915673515939102289),
+    (pl.Binary, 15409219981743309445),
     (pl.Date, 2640039987081785404),
     (pl.Time, 18100290633436716376),
     (pl.Datetime("ns"), 1769802992942626126),
@@ -837,12 +838,12 @@ ALL_NULL_LEN_3 = [
     (pl.Decimal(18, 2), 4703946145814140559),
     (pl.Decimal(18, 3), 2346871386693350093),
     (pl.Categorical, 9878016282673620330),
-    (pl.Null, 10481878672894959877),
+    (pl.Null, 1166182766400766660),
 ]
 ALL_NULL_LEN_3_INT128 = 13945554812920572642
 I64_LEN_5000_ALL_NULL = 7142026137687909288
-NULL_LEN_1 = 410371326222433092
-NULL_NO_ELEMENTS = 3936729522424231509
+NULL_LEN_1 = 5011962044457437612
+NULL_NO_ELEMENTS = 16954240764854909556
 STRUCT_ALL_NULL_FIELD = 2457736796936608905
 ARRAY_ALL_NULL_ROW = 13289774276706626186
 
@@ -923,6 +924,19 @@ def test_hash_all_null_categorical_same_however_it_is_stored():
     longer = pl.Series(["a", None, None, None, "b"], dtype=pl.Categorical)
     assert hash_series(longer.slice(1, 3)) == expected
     assert hash_series(pl.Series([None] * 3, dtype=pl.String).cast(pl.Categorical)) == expected
+
+
+def test_hash_all_null_binary_same_however_it_is_stored():
+    expected = dict(ALL_NULL_LEN_3)[pl.Binary]
+    longer = pl.Series([b"a", None, None, None, b"bc"], dtype=pl.Binary)
+    assert hash_series(longer.slice(1, 3)) == expected
+
+    nulls = pl.Series([None] * 3, dtype=pl.Binary)
+    chunked = pl.concat([nulls.slice(0, 1), nulls.slice(1, 1), nulls.slice(2)], rechunk=False)
+    assert chunked.n_chunks() == 3
+    assert hash_series(chunked) == expected
+
+    assert hash_series(pl.Series([None] * 3, dtype=pl.Null).cast(pl.Binary)) == expected
 
 
 def test_hash_null_dtype():
