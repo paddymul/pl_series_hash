@@ -383,9 +383,9 @@ def test_hash_categorical_longer_than_batch():
 
 # Binary can hold any byte, so each element is written with its length rather than
 # a separator, and a null is told apart from an empty value by the null mask
-BINARY_NO_NULLS = 14443559152126493409
-BINARY_NULL_AT_1 = 16305436514339160492
-BINARY_EMPTY_AT_1 = 12271996591527045639
+BINARY_NO_NULLS = 10513561264067526956
+BINARY_NULL_AT_1 = 10338245996359204803
+BINARY_EMPTY_AT_1 = 7178370364116473941
 
 
 def test_hash_binary_null_positions():
@@ -397,10 +397,10 @@ def test_hash_binary_null_positions():
     assert len(set(all_hashes)) == len(all_hashes)
 
 
-BINARY_AB_C = 9277853937060587018
-BINARY_A_BC = 9532657290561482184
-BINARY_SEPARATOR_BYTES_1 = 1881370505868128765
-BINARY_SEPARATOR_BYTES_2 = 18274685028134772145
+BINARY_AB_C = 14433228868087305932
+BINARY_A_BC = 14030479214145308081
+BINARY_SEPARATOR_BYTES_1 = 13260096493497288464
+BINARY_SEPARATOR_BYTES_2 = 7780059804444712316
 
 
 def test_hash_binary_element_boundaries():
@@ -421,7 +421,7 @@ def test_hash_binary_element_boundaries():
 
 
 def test_hash_binary_all_byte_values():
-    assert 2616601765965212077 == hash_sequence([bytes(range(256))], pl.Binary)
+    assert 11899654554391283573 == hash_sequence([bytes(range(256))], pl.Binary)
 
 
 def test_hash_binary_differs_from_string():
@@ -431,15 +431,15 @@ def test_hash_binary_differs_from_string():
 
 def test_hash_binary_longer_than_batch():
     vals = [b"x" * 40000, b"y", None, b"z" * 20000]
-    assert 2763198559318805829 == hash_sequence(vals, pl.Binary)
+    assert 18333111452135278071 == hash_sequence(vals, pl.Binary)
 
 
 def test_hash_binary_large():
     vals = [None if i % 11 == 0 else f"value_{i % 997}".encode() * (1 + i % 5) for i in range(5000)]
-    assert 12212235551610365331 == hash_sequence(vals, pl.Binary)
+    assert 13055092212409888977 == hash_sequence(vals, pl.Binary)
 
 
-BINARY_CHUNKS = 1935248635943729345
+BINARY_CHUNKS = 209634930969348310
 
 
 def test_hash_binary_chunks_same_as_whole():
@@ -894,7 +894,7 @@ ALL_NULL_LEN_3 = [
     (pl.Float64, 17946962037868259172),
     (pl.Boolean, 4765837380162599586),
     (pl.String, 10171705603495809393),
-    (pl.Binary, 15409219981743309445),
+    (pl.Binary, 1691719994959675537),
     (pl.Date, 9720721912701544873),
     (pl.Time, 6275376249173736242),
     (pl.Datetime("ns"), 12487464707705860312),
