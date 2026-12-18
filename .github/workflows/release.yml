@@ -1,0 +1,142 @@
+name: Bump release
+
+# Bumps the version in Cargo.toml and Cargo.lock on main, tags that commit,
+# starts the wheel build and PyPI upload on the tag, and creates the GitHub
+# release.
+#
+# The version comes from Cargo.toml, so the tag has to point at a commit that
+# already has the new version in it. That is why this commits to main first and
+# tags afterwards.
+#
+# A tag pushed with the workflow token does not start other workflows, so the
+# build and upload in publish_to_pypi.yml is started here with
+# `gh workflow run`, on the tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: bump-release
+  cancel-in-progress: false
+
+jobs:
+  bump-release:
+    name: Bump release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main, not ${GITHUB_REF_NAME}."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Determine versions
+        id: versions
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          # The current version is the latest semver tag, so it stays right when
+          # a bump commit has not been merged yet. `|| true` keeps pipefail from
+          # failing the step when no tag matches.
+          LATEST_TAG=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          if [ -z "$LATEST_TAG" ]; then
+            CURRENT="0.0.0"
+            echo "No semver tags found; starting from $CURRENT"
+          else
+            # A tag with no GitHub release means an earlier run failed after
+            # tagging. Finish that version instead of bumping again.
+            if ! gh release view "$LATEST_TAG" &>/dev/null; then
+              echo "::warning::Tag $LATEST_TAG exists without a release, finishing it instead of bumping."
+              {
+                echo "new=$LATEST_TAG"
+                echo "retry=true"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            CURRENT="$LATEST_TAG"
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+            *) echo "::error::Unknown bump type: $BUMP"; exit 1 ;;
+          esac
+          NEW="${MAJOR}.${MINOR}.${PATCH}"
+          if git tag -l "$NEW" | grep -q "^${NEW}$"; then
+            echo "::error::Tag $NEW already exists."
+            exit 1
+          fi
+          {
+            echo "new=$NEW"
+            echo "retry=false"
+          } >> "$GITHUB_OUTPUT"
+          echo "Bumping $CURRENT to $NEW ($BUMP)"
+
+      - name: Bump Cargo.toml and Cargo.lock
+        if: steps.versions.outputs.retry != 'true'
+        env:
+          NEW: ${{ steps.versions.outputs.new }}
+        run: |
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$CARGO_VERSION" = "$NEW" ]; then
+            echo "Cargo.toml is already at $NEW, nothing to commit."
+            exit 0
+          fi
+          # Cargo.toml must never be ahead of the version being released.
+          if [ "$(printf '%s\n%s\n' "$CARGO_VERSION" "$NEW" | sort -V | tail -1)" != "$NEW" ]; then
+            echo "::error::Cargo.toml is at $CARGO_VERSION, which is ahead of $NEW."
+            exit 1
+          fi
+          perl -0pi -e "s/^version = \"[^\"]*\"\$/version = \"$NEW\"/m" Cargo.toml
+          perl -0pi -e "s/(name = \"pl-series-hash\"\nversion = )\"[^\"]*\"/\$1\"$NEW\"/" Cargo.lock
+          # Exactly one line in each file should have changed.
+          git diff --numstat
+          [ "$(git diff --numstat | awk '$1 == 1 && $2 == 1' | wc -l)" -eq 2 ]
+          [ "$(git diff --numstat | wc -l)" -eq 2 ]
+          grep -q "^version = \"$NEW\"$" Cargo.toml
+          grep -A1 '^name = "pl-series-hash"$' Cargo.lock | grep -q "^version = \"$NEW\"$"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "bumping to $NEW"
+          git push origin HEAD:main
+
+      - name: Tag
+        if: steps.versions.outputs.retry != 'true'
+        env:
+          NEW: ${{ steps.versions.outputs.new }}
+        run: |
+          git tag "$NEW"
+          git push origin "$NEW"
+
+      - name: Build wheels and upload to PyPI
+        env:
+          NEW: ${{ steps.versions.outputs.new }}
+        run: gh workflow run publish_to_pypi.yml --ref "$NEW"
+
+      - name: Create GitHub release
+        env:
+          NEW: ${{ steps.versions.outputs.new }}
+        run: gh release create "$NEW" --title "$NEW" --generate-notes --verify-tag
